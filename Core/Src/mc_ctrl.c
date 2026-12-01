@@ -30,6 +30,7 @@ const uint32_t ADC_FULL=4095;//ADC量程12位
 const float ADC_FRE = 42.5e6;//ADC工作频率，单位hz
 const float ADC_CYCLE = 6.5f+12.5f;//ADC转换耗时，单位cycle，前一项是保持时间，后一项是转换时间，如果ADC是16位，改成“+16.5f”
 
+
 /*电流采样*/
 const float SAMPLE_RES = 0.01f;//采样电阻，单位Ω
 const float AMP_GAIN = 10.0f;//CSA倍率
@@ -44,6 +45,7 @@ const uint16_t PWM_CCR_MIN = 40;//PWM最小比较值
 
 /*死区时间*/
 const uint16_t DEAD_TIME = 600U;//600ns，实际死区时间（上管完全关断->下管完全打开），不是单片机这边配置的死区时间。
+const uint16_t BLANK_TIME = 800U;//ns，消隐时间，调大会吃掉可用电压，但是会保护采样
 
 /*控制频率*/
 const float IN_LOOP_FRE = 42500.0f;//电流环频率internal_loop_frequency
@@ -57,6 +59,7 @@ const float OL_ACCE = 10.0f; //开环加速度open_loop_accelerate，单位rps/s
 const float CL_TH = 20.0f;   //切闭环阈值close_loop_threshood，单位rps
 const float CL_ACCE = 100.0f;//闭环最大加速度close_loop_accelerate，如果负载比较大，这个值不是很重要，可以往大调；负载如果比较小，或者电机转矩很大，可以设定该值对加速度做限制
 
+const float Lbg_w0_Default = 5000.0f;//一般不用改，只是一个初始值，后面实际值会自适应
 
 /***********************自动计算*******************************/
 
@@ -65,6 +68,8 @@ const uint32_t PWM_PERIOD = (uint32_t) 1e9/PWM_FRE;//单位ns
 const float DEAD_RATIO = (float) DEAD_TIME/PWM_PERIOD;
 
 const float ADC_SAMPLE_RATIO = ADC_CYCLE*PWM_FRE*1.2f/ADC_FRE;//这里×1.2是给采样留一点余量
+
+const float BLANK_RATIO = (float) BLANK_TIME/PWM_PERIOD;
 
 const uint16_t ADC_Sample_Point_Max = (uint16_t) PWM_ARR*(1.0f-ADC_SAMPLE_RATIO);//采样位置
 
@@ -101,6 +106,9 @@ static volatile float Id_Ref = 0.0f;   /* Id 轴电流给定：USB 发送 "速�
 static float Ref_Ramp = 0.0f;//速度备份,用于斜坡响应参考值
 static float Ref_Iq = 0.0f;//q轴参考电流，由速度环给定
 
+static float V_max = 0.0f;
+
+    Lbg_Obs_typedef Lbg = {0};
     Pll_Typedef Pll_Lbg = {0};
 
     Iabc_Typedef Foc_Iabc = {0};
@@ -123,13 +131,11 @@ static volatile uint16_t Adc_Buf_B[ADC_BUF_LEN];
 static volatile uint16_t Adc_Buf_C[ADC_BUF_LEN];
 static volatile uint16_t Adc_Buf_Vs[2];//索引0是热敏电阻温度，索引1是母线电压；本代码不处理温度，忽略索引0即可
 
-float Lbg_w0 = 5000.0f;//不用改，下面会自适应
-
 void Foc_Vari_Reset(void){
 
     Zero_Cplt = 0;
     OL_Cplt = 0;
-    Ex_Cnt=0;
+    Ex_Cnt = 0;
 
     OL_Speed = 0.0f;
     OL_Angle_q = 0.0f;
@@ -141,7 +147,8 @@ void Foc_Vari_Reset(void){
     Ref_Ramp = 0.0f;
     Ref_Iq = 0.0f;
 
-    Lbg_w0=5000.0f;
+    Lbg.Lbg_w0 = Lbg_w0_Default;
+    Lbg_Obs_Reset(&Lbg);
     Pll_Reset(&Pll_Lbg);
 
     Foc_Iab.I_Alpha=0.0f;
@@ -231,17 +238,17 @@ void Foc_PID_Init(void){
     const float IN_LOOP_kp     = PHASE_L*IN_LOOP_OmegaC;
     const float IN_LOOP_ki     = PHASE_R*IN_LOOP_OmegaC;
     const float IN_LOOP_dt     = 1.0f/IN_LOOP_FRE;
-
-    //SVPWM有效矢量最大为二分之根号三的母线，但为保证采样质量，实际有效比例再×0.9（按硬件调整：噪声大或采样窗口不够就改小，留出消隐时间）
-    const float IN_LOOP_OutAbs = Get_Vbus()*sqrtf(3)/2.0f;
-    const float Valid_Ratio    = (1.0f-DEAD_RATIO-ADC_SAMPLE_RATIO)*0.85f;
  
-    const float PLL_OMEGAn = Lbg_w0/5.0f;
+    Lbg.Lbg_w0 = Lbg_w0_Default;
+
+    const float PLL_OMEGAn = Lbg_w0_Default / 5.0f;
     Pll_Lbg.Pll_Ki = PLL_OMEGAn*PLL_OMEGAn;//Ki = ωn²
     Pll_Lbg.Pll_Kp = 2.0f*PLL_OMEGAn*0.95f;//Kp = 2ζωn，ζ=0.95
 
-    PID_Init(&Iq_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, Valid_Ratio*IN_LOOP_OutAbs, -Valid_Ratio*IN_LOOP_OutAbs);
-    PID_Init(&Id_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, Valid_Ratio*IN_LOOP_OutAbs, -Valid_Ratio*IN_LOOP_OutAbs);
+    V_max = (Get_Vbus()*sqrtf(3)/2.0f) * (1.0f - DEAD_RATIO - BLANK_RATIO - 2*ADC_SAMPLE_RATIO);//假设死区时间和消隐时间都是0，而我们把采样点放到0矢量中点
+    //也就是说零矢量至少要足够支撑2倍采样时间
+    PID_Init(&Iq_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, V_max, -V_max);
+    PID_Init(&Id_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, V_max, -V_max);
 
     //注意，目前版本速度环参数需要自己调，下面给出一种调试方法
     /*
@@ -253,6 +260,8 @@ void Foc_PID_Init(void){
     */
     PID_Init(&Speed_Pid, 0.2f, 0.5f, 0.0f, 1.0f / EX_LOOP_FRE, 15.0f, -15.0f);
 
+    Lbg_Obs_Reset(&Lbg);
+    Pll_Reset(&Pll_Lbg);
 }
 
 void MOTOR_Start_Task(void){
@@ -272,6 +281,8 @@ void HAL_HRTIM_RepetitionEventCallback(HRTIM_HandleTypeDef *hhrtim, uint32_t tim
 {
     if (timer_idx == HRTIM_TIMERINDEX_MASTER)
     {
+        JF_Push(Foc_Iabc.I_A, Foc_Iabc.I_B, Foc_Iabc.I_C,
+        Speed, Foc_Udq.U_D, Foc_Udq.U_Q);//JustFloat 遥测：Ia/Ib/Ic/Speed/Id/Iq，经 USB CDC 上传
         if(Init_Cplt){
 
             if(Foc_EN){
@@ -345,10 +356,6 @@ void Foc(void){
 
     Foc_In_Loop();//执行电流环
 
-
-    JF_Push(Foc_Iabc.I_A, Foc_Iabc.I_B, Foc_Iabc.I_C,
-            Speed, Foc_Udq.U_D, Foc_Udq.U_Q);//JustFloat 遥测：Ia/Ib/Ic/Speed/Id/Iq，经 USB CDC 上传
-
     if(++Ex_Cnt<IN_EX_DIV)
     {
         return;
@@ -369,7 +376,7 @@ void Foc_In_Loop(void)
 
     Foc_Iab = Clark(Foc_Iabc);
 
-    Foc_Eab = Lbg(Foc_Uab, Foc_Iab);
+    Foc_Eab = Lbg_Obs(&Lbg, Foc_Uab, Foc_Iab);
 
     Omega_E = Pll(Foc_Eab, &Pll_Lbg, sin_Angle_q, cos_Angle_q);    Speed = Omega_E/(M_TWOPI_F*POLE_PAIRS);
 
@@ -385,6 +392,15 @@ void Foc_In_Loop(void)
     {
         Foc_Udq.U_D = PID_Update(&Id_Pid, Id_Ref, Foc_Idq.I_D);
         Foc_Udq.U_Q = PID_Update(&Iq_Pid, Ref_Iq, Foc_Idq.I_Q);
+
+        const float V_abs = sqrtf(Foc_Udq.U_D * Foc_Udq.U_D + Foc_Udq.U_Q * Foc_Udq.U_Q);
+
+        if(V_abs > V_max){
+
+            Foc_Udq.U_D *=V_max/V_abs;
+            Foc_Udq.U_Q *=V_max/V_abs;
+
+        }
 
         float Angle_q_Cps = Angle_q + Omega_E*1.5f/IN_LOOP_FRE;
         float sin_Angle_q_Cps =0.0f;
@@ -411,6 +427,8 @@ void Foc_In_Loop(void)
     }
     CCR_Typedef CCR=SVPWM(Foc_Uab, Get_Vbus());
 
+    //Foc_Uab=Arc_Park(Foc_Udq, sin_Angle_q, cos_Angle_q);
+
     uint16_t m1 = (CCR.CCR_A > CCR.CCR_B) ? CCR.CCR_A : CCR.CCR_B;
     uint16_t CCR_Max = (m1 > CCR.CCR_C) ? m1 : CCR.CCR_C;
     uint32_t ADC_Sample_Point = (uint32_t) (CCR_Max + PWM_ARR) / 2;//取最大占空比对应下管导通窗口的中点
@@ -436,9 +454,9 @@ void Foc_Ex_Loop(void)
 /*****************参数自适应*******************/
 void Lbg_Para_Update(void){
 
-    Lbg_w0=10.0f*Omega_E;
-    if(Lbg_w0<1000.0f)Lbg_w0=1000.0f;
-    if(Lbg_w0>80000.0f)Lbg_w0=80000.0f;
+    Lbg.Lbg_w0 = 10.0f*Omega_E;
+    if(Lbg.Lbg_w0<1000.0f)Lbg.Lbg_w0=1000.0f;
+    if(Lbg.Lbg_w0>80000.0f)Lbg.Lbg_w0=80000.0f;
 
 }
 

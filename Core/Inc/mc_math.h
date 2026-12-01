@@ -54,6 +54,27 @@ typedef struct
     uint16_t CCR_C;
 } CCR_Typedef;
 
+typedef struct 
+{
+    float Smo_w0;
+    float Smo_K;
+    float I_Alpha_Hat;
+    float I_Beta_Hat;
+    float Z_Alpha;   
+    float Z_Beta;
+    float E_Alpha;
+    float E_Beta;
+}Smo_typedef;
+
+typedef struct 
+{
+    float Lbg_w0;
+    float I_Alpha_Hat;
+    float I_Beta_Hat;
+    float E_Alpha;
+    float E_Beta;
+}Lbg_Obs_typedef;
+
 /* 角度锁相环（PLL）状态 */
 typedef struct
 {
@@ -65,12 +86,14 @@ typedef struct
 } Pll_Typedef;
 
 Iab_Typedef Clark(Iabc_Typedef Iabc);
-Eab_Typedef Smo(Uab_Typedef Uab, Iab_Typedef Iab);
-Eab_Typedef Lbg(Uab_Typedef Uab, Iab_Typedef Iab);
-float Pll(Eab_Typedef Eab, Pll_Typedef *p, float sin_Angle_q, float cos_Angle_q);
-void Pll_Reset(Pll_Typedef *p);
 Idq_Typedef Park(Iab_Typedef Iab, float sin_Angle_q, float cos_Angle_q);
 Uab_Typedef Arc_Park(Udq_Typedef Udq, float sin_Angle_q, float cos_Angle_q);
+Eab_Typedef Smo(Smo_typedef* Smo, Uab_Typedef Uab, Iab_Typedef Iab);
+void Smo_Reset(Smo_typedef* Smo);
+Eab_Typedef Lbg_Obs(Lbg_Obs_typedef* lbg, Uab_Typedef Uab, Iab_Typedef Iab);
+void Lbg_Obs_Reset(Lbg_Obs_typedef* lbg);
+float Pll(Eab_Typedef Eab, Pll_Typedef *p, float sin_Angle_q, float cos_Angle_q);
+void Pll_Reset(Pll_Typedef *p);
 CCR_Typedef SVPWM(Uab_Typedef Uab, float Vbus);
 CCR_Typedef SVPWM_Cps(Uab_Typedef Uab, float Vbus, Iabc_Typedef Iabc);
 void Cordic_Sin_Cos(float cordic_angle, float* cordic_sin, float* cordic_cos);

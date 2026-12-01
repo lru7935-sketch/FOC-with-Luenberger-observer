@@ -44,82 +44,95 @@ static float Sgn(float x){
 
 }
 
-    /* 旧版 SMO 参数：Smo() 当前未被 FOC 调用（现用下面的 Lbg 龙伯格观测器），仅作参考 */
-    float Smo_K = 3.0f;
-    float Smo_Filter = 0.8f;
-
     extern const float PHASE_R;
     extern const float PHASE_L;
     extern const float IN_LOOP_FRE;
 
-Eab_Typedef Smo(Uab_Typedef Uab, Iab_Typedef Iab)
+void Smo_Reset(Smo_typedef* Smo){
+
+    Smo->E_Alpha = 0.0f;
+    Smo->E_Beta = 0.0f;
+    Smo->I_Alpha_Hat = 0.0f;
+    Smo->I_Beta_Hat = 0.0f;
+    Smo->Z_Alpha = 0.0f;
+    Smo->Z_Beta = 0.0f;
+    
+}
+
+Eab_Typedef Smo(Smo_typedef* Smo, Uab_Typedef Uab, Iab_Typedef Iab)
 {
-    static float I_Alpha_Hat = 0.0f;
-    static float I_Beta_Hat  = 0.0f;
-    static float Z_Alpha     = 0.0f;   
-    static float Z_Beta      = 0.0f;
-    static float E_Alpha     = 0.0f;
-    static float E_Beta      = 0.0f;
+    const float Ts = 1.0f / IN_LOOP_FRE;
+    const float lpf_a = (1 - 0.5f*Smo->Smo_w0*Ts) / (1 + 0.5f*Smo->Smo_w0*Ts);
 
-    float err_alpha = I_Alpha_Hat-Iab.I_Alpha;
-    float err_beta  = I_Beta_Hat-Iab.I_Beta;
+    float err_alpha = Smo->I_Alpha_Hat-Iab.I_Alpha;
+    float err_beta  = Smo->I_Beta_Hat-Iab.I_Beta;
 
-    I_Alpha_Hat += (Uab.U_Alpha - I_Alpha_Hat * PHASE_R - Z_Alpha)/ (PHASE_L * IN_LOOP_FRE);
-    I_Beta_Hat  += (Uab.U_Beta - I_Beta_Hat * PHASE_R - Z_Beta)/ (PHASE_L * IN_LOOP_FRE);
+    Smo->I_Alpha_Hat += (Uab.U_Alpha - Smo->I_Alpha_Hat * PHASE_R - Smo->Z_Alpha)/ (PHASE_L * IN_LOOP_FRE);
+    Smo->I_Beta_Hat  += (Uab.U_Beta - Smo->I_Beta_Hat * PHASE_R - Smo->Z_Beta)/ (PHASE_L * IN_LOOP_FRE);
 
-    Z_Alpha = Smo_K * err_alpha;
-    Z_Beta  = Smo_K * err_beta;
+    Smo->Z_Alpha = Smo->Smo_K * err_alpha;
+    Smo->Z_Beta  = Smo->Smo_K * err_beta;
 
-    E_Alpha = Smo_Filter * E_Alpha + (1.0f - Smo_Filter) * Z_Alpha;
-    E_Beta  = Smo_Filter * E_Beta  + (1.0f - Smo_Filter) * Z_Beta;
+    Smo->E_Alpha = lpf_a * Smo->E_Alpha + (1.0f - lpf_a) * Smo->Z_Alpha;
+    Smo->E_Beta  = lpf_a * Smo->E_Beta  + (1.0f - lpf_a) * Smo->Z_Beta;
 
     Eab_Typedef Eab;
-    Eab.E_Alpha=E_Alpha;
-    Eab.E_Beta=E_Beta;
+    Eab.E_Alpha = Smo->E_Alpha;
+    Eab.E_Beta = Smo->E_Beta;
 
     return Eab;
 
 }
 
-    extern float Lbg_w0;
-    
-Eab_Typedef Lbg(Uab_Typedef Uab, Iab_Typedef Iab){
+void Lbg_Obs_Reset(Lbg_Obs_typedef* lbg){
 
-    static float I_Alpha_Hat = 0.0f;
-    static float I_Beta_Hat  = 0.0f;
-    static float E_Alpha     = 0.0f;
-    static float E_Beta      = 0.0f;
+    lbg->E_Alpha = 0.0f;
+    lbg->E_Beta = 0.0f;
+    lbg->I_Alpha_Hat = 0.0f;
+    lbg->I_Beta_Hat = 0.0f;
 
-    const float Lbg_K1 = 2.0f*Lbg_w0 - PHASE_R/PHASE_L;
-    const float Lbg_K2 = -PHASE_L * Lbg_w0 * Lbg_w0;
+}
 
-    float err_alpha = Iab.I_Alpha - I_Alpha_Hat;
-    float err_beta  = Iab.I_Beta  - I_Beta_Hat;
+Eab_Typedef Lbg_Obs(Lbg_Obs_typedef* lbg, Uab_Typedef Uab, Iab_Typedef Iab){
+
+    const float Lbg_K1 = 2.0f*lbg->Lbg_w0 - PHASE_R/PHASE_L;
+    const float Lbg_K2 = -PHASE_L * lbg->Lbg_w0 * lbg->Lbg_w0;
+
+    float err_alpha = Iab.I_Alpha - lbg->I_Alpha_Hat;
+    float err_beta  = Iab.I_Beta  - lbg->I_Beta_Hat;
 
     float dI_alpha =
-        (Uab.U_Alpha - PHASE_R * I_Alpha_Hat - E_Alpha)
+        (Uab.U_Alpha - PHASE_R * lbg->I_Alpha_Hat - lbg->E_Alpha)
         / PHASE_L
         + Lbg_K1 * err_alpha;
 
     float dI_beta =
-        (Uab.U_Beta - PHASE_R * I_Beta_Hat - E_Beta)
+        (Uab.U_Beta - PHASE_R * lbg->I_Beta_Hat - lbg->E_Beta)
         / PHASE_L
         + Lbg_K1 * err_beta;
 
     float dE_alpha = Lbg_K2 * err_alpha;
     float dE_beta  = Lbg_K2 * err_beta;
 
-    I_Alpha_Hat += dI_alpha / IN_LOOP_FRE;
-    I_Beta_Hat  += dI_beta  / IN_LOOP_FRE;
+    lbg->I_Alpha_Hat += dI_alpha / IN_LOOP_FRE;
+    lbg->I_Beta_Hat  += dI_beta  / IN_LOOP_FRE;
 
-    E_Alpha += dE_alpha / IN_LOOP_FRE;
-    E_Beta  += dE_beta  / IN_LOOP_FRE;
+    lbg->E_Alpha += dE_alpha / IN_LOOP_FRE;
+    lbg->E_Beta  += dE_beta  / IN_LOOP_FRE;
 
     Eab_Typedef Eab;
-    Eab.E_Alpha=E_Alpha;
-    Eab.E_Beta=E_Beta;
+    Eab.E_Alpha=lbg->E_Alpha;
+    Eab.E_Beta=lbg->E_Beta;
 
     return Eab;
+
+}
+
+void Pll_Reset(Pll_Typedef *p){
+
+    p->Pll_Inte    = 0.0f;
+    p->Pll_Omega   = 0.0f;
+    p->Angle_q_Hat = 0.0f;
 
 }
 
@@ -143,14 +156,6 @@ float Pll(Eab_Typedef Eab, Pll_Typedef *p, float sin_Angle_q, float cos_Angle_q)
     if (p->Angle_q_Hat < 0.0f)    p->Angle_q_Hat += M_TWOPI_F;
 
     return Pll_i;//返回积分项（Ki×积分，即估算的电角速度）；Pll_Omega 含比例项、抖动大，不要直接用
-
-}
-
-void Pll_Reset(Pll_Typedef *p){
-
-    p->Pll_Inte    = 0.0f;
-    p->Pll_Omega   = 0.0f;
-    p->Angle_q_Hat = 0.0f;
 
 }
 
