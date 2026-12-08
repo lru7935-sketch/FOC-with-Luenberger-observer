@@ -44,6 +44,8 @@ void MX_CORDIC_Init(void)
   }
   /* USER CODE BEGIN CORDIC_Init 2 */
   {
+      /* 旧工程在这里配置 CORDIC；新工程 CubeMX 没生成，导致 sin/cos 只出一个结果，
+         必须按 cordic_math 的预期配：1 个输入、2 个输出（cos、sin）、q1.31 */
       CORDIC_ConfigTypeDef sCfg = {0};
       sCfg.Function  = CORDIC_FUNCTION_COSINE;
       sCfg.Scale     = CORDIC_SCALE_0;

@@ -1,38 +1,10 @@
-/**
-  ******************************************************************************
-  * @file    rgb.c
-  * @brief   WS2812 灯珠驱动（TIM3 CH2 + DMA）
-  * @note    DMA 方向是内存 -> CCR 寄存器；内存端按字节（uint8_t），外设端按 CCR 宽度（HALFWORD）。
-  *          这里 PWM 周期 1200 ns，写 6 表示 1 码（高电平 600 ns），
-  *          写 3 表示 0 码（高电平 300 ns），末尾补低电平构成复位帧。
-  *
-  *          DMA 必须开启中断，否则 normal 模式下即使搬完了也一直是 busy，
-  *          第二次就没法再写入颜色。
-  ******************************************************************************
-  */
-
-/*============================================================================*/
-/*                                   头文件                                   */
-/*============================================================================*/
 #include "rgb.h"
 #include "stm32g4xx_hal.h"
 #include <math.h>
 #include <stdint.h>
 
-/*============================================================================*/
-/*                                  内部变量                                  */
-/*============================================================================*/
 static volatile uint8_t RGB_Buf[RGB_BUF_LEN];
 
-/*============================================================================*/
-/*                                  内部函数                                  */
-/*============================================================================*/
-
-/**
-  * @brief  把一个字节编码进 DMA 缓冲（高位先行）
-  * @param  value  待发送字节
-  * @param  offset 该字节在缓冲中的起始下标
-  */
 static void RGB_Encode_Byte(uint8_t value, uint16_t offset)
 {
     for (uint8_t i = 0U; i < 8U; i++)
@@ -48,9 +20,6 @@ static void RGB_Encode_Byte(uint8_t value, uint16_t offset)
     }
 }
 
-/**
-  * @brief  把角度折算到 [-PI, PI]
-  */
 static float Angle_Wrap(float angle)
 {
     angle = fmodf(angle, 2.0f * RGB_PI);
@@ -68,13 +37,6 @@ static float Angle_Wrap(float angle)
     return angle;
 }
 
-/*============================================================================*/
-/*                                  对外 API                                  */
-/*============================================================================*/
-
-/**
-  * @brief  清空缓冲并关灯
-  */
 void RGB_Init(void)
 {
     for (uint16_t i = 0U; i < RGB_BUF_LEN; i++)
@@ -85,12 +47,6 @@ void RGB_Init(void)
     RGB_Set_Color(0U, 0U, 0U);
 }
 
-/**
-  * @brief  设置颜色并启动一次 DMA 发送
-  * @param  r/g/b 三色亮度
-  * @retval HAL 状态
-  * @note   WS2812 的发送顺序是 G -> R -> B，高位先行
-  */
 HAL_StatusTypeDef RGB_Set_Color(uint8_t r, uint8_t g, uint8_t b)
 {
     RGB_Encode_Byte(g, 0U);
@@ -116,11 +72,6 @@ void RGB_Set_Blue(uint8_t brightness)
     RGB_Set_Color(0U, 0U, brightness);
 }
 
-/**
-  * @brief  按正弦色环刷新一次颜色，每次调用转 1°
-  * @param  brightness 最大亮度 0~255
-  * @note   内部带 10 ms 延时，适合放主循环里做呼吸灯
-  */
 void RGB_Show(uint8_t brightness)
 {
     static float hue = 0.0f;
@@ -145,12 +96,6 @@ void RGB_Close(void)
     RGB_Set_Color(0U, 0U, 0U);
 }
 
-/**
-  * @brief  闪一下指定颜色
-  * @param  color     颜色
-  * @param  brightness 亮度
-  * @param  interval  一次亮灭的总时长，ms
-  */
 void RGB_Blink(RGB_Color_Typedef color, uint8_t brightness, uint32_t interval)
 {
     switch (color)

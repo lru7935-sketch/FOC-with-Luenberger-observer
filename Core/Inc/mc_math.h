@@ -1,99 +1,104 @@
-#include <stdint.h>
+#ifndef MC_MATH_H
+#define MC_MATH_H
 
 #define M_TWOPI_F   6.28318530718f
 #define M_PI_F		3.14159265359f
 
-typedef struct
-{
-    float I_A;
-    float I_B;
-    float I_C;
-} Iabc_Typedef;
+#include <stdint.h>
 
-typedef struct
-{
-    float I_Alpha;
-    float I_Beta;
-} Iab_Typedef;
+typedef struct{
 
-typedef struct
-{
-    float I_Q;
-    float I_D;
-} Idq_Typedef;
+    float A;
+    float B;
+    float C;
 
-typedef struct
-{
-    float U_A;
-    float U_B;
-    float U_C;
-} Uabc_Typedef;
+}ABC_Typedef;
 
-typedef struct
-{
-    float U_Alpha;
-    float U_Beta;
-} Uab_Typedef;
+typedef struct{
 
-typedef struct
-{
-    float U_D;
-    float U_Q;
-} Udq_Typedef;
+    float Alpha;
+    float Beta;
 
-typedef struct
-{
-    float E_Alpha;
-    float E_Beta;
-} Eab_Typedef;
+}AlphaBeta_Typedef;
 
-typedef struct
-{
-    uint16_t CCR_A;
-    uint16_t CCR_B;
-    uint16_t CCR_C;
-} CCR_Typedef;
+typedef struct{
+
+    float D;
+    float Q;
+
+}DQ_Typedef;
 
 typedef struct 
 {
-    float Smo_w0;
-    float Smo_K;
-    float I_Alpha_Hat;
-    float I_Beta_Hat;
-    float Z_Alpha;   
-    float Z_Beta;
-    float E_Alpha;
-    float E_Beta;
-}Smo_typedef;
+    float BW;
+    float K;
+    AlphaBeta_Typedef I_hat;
+    AlphaBeta_Typedef Z;
+    AlphaBeta_Typedef E;
+}SMO_Typedef;
 
 typedef struct 
 {
-    float Lbg_w0;
-    float I_Alpha_Hat;
-    float I_Beta_Hat;
-    float E_Alpha;
-    float E_Beta;
-}Lbg_Obs_typedef;
+    float BW;
+    float BW_default;
+    AlphaBeta_Typedef I_hat;
+    AlphaBeta_Typedef E;
+}LBG_Typedef;
 
-/* 角度锁相环（PLL）状态 */
 typedef struct
 {
-    float Pll_Kp;
-    float Pll_Ki;
-    float Pll_Inte;
-    float Pll_Omega;
-    float Angle_q_Hat;
-} Pll_Typedef;
+    float BW;
+    float Integral;
+    float Omega;
+    float Angle_q_hat;
+} PLL_Typedef;
 
-Iab_Typedef Clark(Iabc_Typedef Iabc);
-Idq_Typedef Park(Iab_Typedef Iab, float sin_Angle_q, float cos_Angle_q);
-Uab_Typedef Arc_Park(Udq_Typedef Udq, float sin_Angle_q, float cos_Angle_q);
-Eab_Typedef Smo(Smo_typedef* Smo, Uab_Typedef Uab, Iab_Typedef Iab);
-void Smo_Reset(Smo_typedef* Smo);
-Eab_Typedef Lbg_Obs(Lbg_Obs_typedef* lbg, Uab_Typedef Uab, Iab_Typedef Iab);
-void Lbg_Obs_Reset(Lbg_Obs_typedef* lbg);
-float Pll(Eab_Typedef Eab, Pll_Typedef *p, float sin_Angle_q, float cos_Angle_q);
-void Pll_Reset(Pll_Typedef *p);
-CCR_Typedef SVPWM(Uab_Typedef Uab, float Vbus);
-CCR_Typedef SVPWM_Cps(Uab_Typedef Uab, float Vbus, Iabc_Typedef Iabc);
-void Cordic_Sin_Cos(float cordic_angle, float* cordic_sin, float* cordic_cos);
+typedef struct
+{
+    float A;
+    float B;
+    float C;
+} Duty_Typedef;
+
+typedef struct
+{
+    float Kp;
+    float Ki;
+    float Kd;
+
+    float Err;
+    float Inte;
+    float Fbk_last;
+
+    float Dt;
+    float Out_max;
+    float Out_min;
+} Pid_Typedef;
+
+AlphaBeta_Typedef Clark(ABC_Typedef Data_ABC);
+DQ_Typedef Park(AlphaBeta_Typedef Data_AlphaBeta, float sin_Angle_q, float cos_Angle_q);
+AlphaBeta_Typedef Arc_Park(DQ_Typedef Data_DQ, float sin_Angle_q, float cos_Angle_q);
+
+void SMO_Init(SMO_Typedef* smo, float BW);
+void SMO(SMO_Typedef* smo, AlphaBeta_Typedef UAlphaBeta, AlphaBeta_Typedef IAlphaBeta);
+
+void LBG_Init(LBG_Typedef *lbg, float BW);
+void LBG(LBG_Typedef* lbg, AlphaBeta_Typedef UAlphaBeta, AlphaBeta_Typedef IAlphaBeta);
+
+void PLL_Init(PLL_Typedef *pll, float BW);
+void PLL(AlphaBeta_Typedef Data_AlphaBeta, PLL_Typedef *pll, float sin_Angle_q, float cos_Angle_q);
+
+void PID_Init(Pid_Typedef *pid, float kp, float ki, float kd,float dt, float out_max, float out_min);
+float PID(Pid_Typedef *pid, float ref, float fbk);
+
+Duty_Typedef SVPWM(AlphaBeta_Typedef UAlphaBeta, float Vbus);
+
+void ABC_Reset(ABC_Typedef *Data_ABC);
+void AlphaBeta_Reset(AlphaBeta_Typedef *Data_AlphaBeta);
+void DQ_Reset(DQ_Typedef *Data_DQ);
+void SMO_Reset(SMO_Typedef *smo);
+void LBG_Reset(LBG_Typedef *lbg);
+void PLL_Reset(PLL_Typedef *pll);
+void PID_Reset(Pid_Typedef *pid);
+
+#endif

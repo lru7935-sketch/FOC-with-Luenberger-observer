@@ -3,17 +3,16 @@ set(CMAKE_SYSTEM_PROCESSOR          arm)
 
 set(CMAKE_C_COMPILER_ID Clang)
 set(CMAKE_CXX_COMPILER_ID Clang)
-set(TOOLCHAIN_PREFIX                "C:/Users/15784/AppData/Local/stm32cube/bundles/st-arm-clang/21.1.1+st.7/bin/starm-")
-
-set(CMAKE_C_COMPILER                "${TOOLCHAIN_PREFIX}clang.exe")
-set(CMAKE_ASM_COMPILER              "${CMAKE_C_COMPILER}")
-set(CMAKE_CXX_COMPILER              "${TOOLCHAIN_PREFIX}clang++.exe")
-set(CMAKE_LINKER                    "${TOOLCHAIN_PREFIX}clang.exe")
-set(CMAKE_OBJCOPY                   "${TOOLCHAIN_PREFIX}objcopy.exe")
-set(CMAKE_SIZE                      "${TOOLCHAIN_PREFIX}size.exe")
-
 
 # Some default llvm settings
+set(TOOLCHAIN_PREFIX                starm-)
+
+set(CMAKE_C_COMPILER                ${TOOLCHAIN_PREFIX}clang)
+set(CMAKE_ASM_COMPILER              ${CMAKE_C_COMPILER})
+set(CMAKE_CXX_COMPILER              ${TOOLCHAIN_PREFIX}clang++)
+set(CMAKE_LINKER                    ${TOOLCHAIN_PREFIX}clang)
+set(CMAKE_OBJCOPY                   ${TOOLCHAIN_PREFIX}objcopy)
+set(CMAKE_SIZE                      ${TOOLCHAIN_PREFIX}size)
 
 set(CMAKE_EXECUTABLE_SUFFIX_ASM     ".elf")
 set(CMAKE_EXECUTABLE_SUFFIX_C       ".elf")
@@ -42,7 +41,7 @@ set(CMAKE_ASM_FLAGS "${CMAKE_C_FLAGS} -x assembler-with-cpp -MP")
 set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -Wall -fdata-sections -ffunction-sections -ftls-model=local-exec -fstack-usage")
 
 set(CMAKE_C_FLAGS_DEBUG "-Og -g3")
-set(CMAKE_C_FLAGS_RELEASE "-O2 -g0")   # [AI] -Oz -> -O2 for ISR speed
+set(CMAKE_C_FLAGS_RELEASE "-Oz -g0")
 set(CMAKE_CXX_FLAGS_DEBUG "-Og -g3")
 set(CMAKE_CXX_FLAGS_RELEASE "-Oz -g0")
 

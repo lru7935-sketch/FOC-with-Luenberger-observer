@@ -1,56 +1,94 @@
-#ifndef __FOC_H_
-#define __FOC_H_
+#ifndef MC_CTRL_H
+#define MC_CTRL_H
 
 #include <stdint.h>
-#include "pid.h"
-#include "mc_math.h"
+#include <stdbool.h>
 
-// #define GAIN_IA             0.994160f
-// #define OFFSET_IA           0.000000f
-// #define GAIN_IB             0.985899f
-// #define OFFSET_IB           0.000483f
-// #define GAIN_IC             1.000000f
-// #define OFFSET_IC           0.000000f
+typedef struct {
 
-#define GAIN_IA             1.0f            /* A 相增益校准 */
-#define OFFSET_IA           0.0f            /* A 相零漂校准，A */
-#define GAIN_IB             1.0f            /* B 相增益校准 */
-#define OFFSET_IB           0.0f            /* B 相零漂校准，A */
-#define GAIN_IC             1.0f            /* C 相增益校准 */
-#define OFFSET_IC           0.0f            /* C 相零漂校准，A */
+    bool Init_cplt;
+    bool User_enable;
+    bool Find_zero_cplt;
+    bool Open_loop_cplt;
 
-void MOTOR_Init(void);
-void MOTOR_Start_Task(void);
-void Foc(void);
-void Foc_In_Loop(void);
-void Foc_Ex_Loop(void);
-float Get_Vbus(void);
-float Get_Ia(void);
-float Get_Ib(void);
-float Get_Ic(void);
-uint16_t ADC_Get_Ia(void);
-uint16_t ADC_Get_Ib(void);
-uint16_t ADC_Get_Ic(void);
-uint16_t ADC_Get_Vbus(void);
-uint16_t ADC_Get_Tem(void);
-void ADC_Set_Sample_Point(uint16_t samp);
-void PWM_Start_A(void);
-void PWM_Start_B(void);
-void PWM_Start_C(void);
-void PWM_Stop_A(void);
-void PWM_Stop_B(void);
-void PWM_Stop_C(void);
-void PWM_CCR_A(uint16_t comp);
-void PWM_CCR_B(uint16_t comp);
-void PWM_CCR_C(uint16_t comp);
-void PWM_CCR_ALL(CCR_Typedef CCR);
-void PWM_Start_ALL(void);
-void PWM_Stop_ALL(void);
-void FOC_Usb_Receive(uint8_t *buf, uint32_t len);   /* 收一行 "速度[,Id]"，写 Ref_Speed / Id_Ref */
-void FOC_Usb_Task(void);                            /* 主循环里调用：400 ms 无换行也自动断句 */
-void OL_Init(void);
-void PWM_Count_Start(void);
-void Foc_PID_Init(void);
-void Lbg_Para_Update(void);
+}StateMachine_Typedef;
 
-#endif /* __FOC_H_ */
+typedef struct {
+
+    float VF_rate;  //    voltage/rps
+
+    float Acceleration;    //   rps/s
+
+    float Speed;    //  rps
+
+    float Angle_q;
+
+}VF_Typedef;
+
+typedef struct {
+
+    float Speed_threshood;
+
+    float Id_ref;
+    float Iq_ref;
+
+    float Speed_ref;
+    float Acceleration;
+    float Speed_ramp_ref;
+
+    float Speed;
+
+    float Angle_q;
+    float Sin_Angle_q;
+    float Cos_Angle_q;
+
+}CL_Typedef;
+
+typedef struct {
+
+    float R;
+
+    float Ld;
+    float Lq;
+
+    float Lambda;
+
+    uint8_t Pole_Pairs;
+
+}Motor_Typedef;
+
+typedef struct {
+
+    float In_fre;
+    float In_dt;
+
+    uint8_t In_ex_div;
+    uint8_t Div_cnt;
+
+    float Ex_fre;
+    float Ex_dt;
+
+    float PWM_fre;
+    float PWM_period;
+    float Dead_time;
+
+    float Avaiable_ratio;
+
+}Controller_Typedef;
+
+typedef struct {
+
+    float ADC_fre;
+    float Blank_time;
+    float Acquisition_cycle;
+    float Conversion_cycle;
+
+}Sampe_Typedef;
+
+void MC_Init(void);
+void MC_Main_Callback(void);
+void MC_FindZero_Task(void);
+void MC_Set_Speed(float speed);
+void MC_Get_Debug(float *vf_speed, float *cl_speed, uint8_t *open_loop);
+
+#endif

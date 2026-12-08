@@ -23,6 +23,8 @@
 
 /* USER CODE BEGIN INCLUDE */
 #include "mc_ctrl.h"
+#include "usb.h"
+#include "stm32g4xx_hal_def.h"
 /* USER CODE END INCLUDE */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -261,8 +263,8 @@ static int8_t CDC_Control_FS(uint8_t cmd, uint8_t* pbuf, uint16_t length)
 static int8_t CDC_Receive_FS(uint8_t* Buf, uint32_t *Len)
 {
   /* USER CODE BEGIN 6 */
-  FOC_Usb_Receive(Buf, *Len);
-  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);
+  USB_Rx_Handle(Buf, *Len);                       /* 缓存一帧，主循环解析 */
+  USBD_CDC_SetRxBuffer(&hUsbDeviceFS, &Buf[0]);   /* 重新挂接收，否则只收得到第一包 */
   USBD_CDC_ReceivePacket(&hUsbDeviceFS);
   return (USBD_OK);
   /* USER CODE END 6 */

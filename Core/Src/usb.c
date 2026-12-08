@@ -14,6 +14,8 @@
 #include <stdint.h>
 #include "usbd_cdc_if.h"
 #include "usb.h"
+#include <stdlib.h>
+#include "main.h"
 
 /*============================================================================*/
 /*                                  配置参数                                  */
@@ -96,4 +98,114 @@ void USB_Printf_Flush(uint64_t nop)
     /* BUSY：不移动 tail，下一轮自动重试 */
 
     Delay_Nop((uint32_t)nop);
+}
+
+/*============================================================================*/
+/*                    接收：上位机命令（ASCII，可跨工程复用）                  */
+/*============================================================================*/
+#define USB_RX_LINE_SIZE    32U     /* 一行最多 31 个字符 */
+#define USB_RX_IDLE_MS      20U     /* 没发换行符时，空闲这么久就当作一帧结束 */
+
+static char              Usb_Rx_Line[USB_RX_LINE_SIZE];
+static volatile uint16_t Usb_Rx_Len      = 0U;
+static volatile uint32_t Usb_Rx_Tick     = 0U;
+static volatile uint8_t  Usb_Rx_Ready    = 0U;
+static USB_Rx_Callback_t Usb_Rx_Callback = 0;
+
+/**
+  * @brief  注册"收到一个数值"的回调
+  * @param  callback 回调函数（传 0 表示只收不解析）
+  */
+void USB_Rx_Init(USB_Rx_Callback_t callback)
+{
+    Usb_Rx_Callback = callback;
+    Usb_Rx_Len      = 0U;
+    Usb_Rx_Ready    = 0U;
+}
+
+/**
+  * @brief  CDC 接收回调里调用：只做缓存，不做浮点解析（中断里越短越好）
+  * @param  buf 收到的数据
+  * @param  len 长度
+  */
+void USB_Rx_Handle(uint8_t *buf, uint32_t len)
+{
+    uint32_t i;
+
+    if (buf == 0)
+    {
+        return;
+    }
+
+    for (i = 0U; i < len; i++)
+    {
+        const char ch = (char)buf[i];
+
+        if (Usb_Rx_Ready != 0U)          /* 上一帧还没处理，后面的先丢掉 */
+        {
+            break;
+        }
+
+        if ((ch == '\r') || (ch == '\n'))
+        {
+            if (Usb_Rx_Len != 0U)
+            {
+                Usb_Rx_Line[Usb_Rx_Len] = '\0';
+                Usb_Rx_Ready = 1U;
+            }
+        }
+        else if (Usb_Rx_Len < (USB_RX_LINE_SIZE - 1U))
+        {
+            Usb_Rx_Line[Usb_Rx_Len++] = ch;
+        }
+        else
+        {
+            Usb_Rx_Len = 0U;             /* 溢出：整行丢弃 */
+        }
+    }
+
+    Usb_Rx_Tick = HAL_GetTick();
+}
+
+/**
+  * @brief  主循环里调用：解析一行里的所有数值，每个数值回调一次
+  * @note   支持 "12.5"、"10,2"、"1.5 0.2"，非数字字符自动跳过
+  */
+void USB_Rx_Task(void)
+{
+    char *p;
+
+    if (Usb_Rx_Ready == 0U)
+    {
+        /* 没有换行符的发送（串口助手常见）：空闲超过 USB_RX_IDLE_MS 就当一帧结束 */
+        if ((Usb_Rx_Len == 0U) || ((HAL_GetTick() - Usb_Rx_Tick) < USB_RX_IDLE_MS))
+        {
+            return;
+        }
+
+        Usb_Rx_Line[Usb_Rx_Len] = '\0';
+    }
+
+    if (Usb_Rx_Callback != 0)
+    {
+        p = Usb_Rx_Line;
+
+        while (*p != '\0')
+        {
+            char *end;
+            const float value = strtof(p, &end);
+
+            if (end == p)                /* 不是数字，跳过这个字符 */
+            {
+                p++;
+                continue;
+            }
+
+            Usb_Rx_Callback(value);
+            p = end;
+        }
+    }
+
+    Usb_Rx_Len   = 0U;
+    Usb_Rx_Ready = 0U;
 }

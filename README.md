@@ -1,498 +1,471 @@
-# STM32G474 无感 FOC —— 线性观测器（龙伯格）方案
+﻿# STM32G474 无感 FOC —— 线性观测器（龙伯格）方案
 
-**核心特点：用线性观测器（Luenberger）替代滑模观测器（SMO），低速段性能显著更好。**
+在 **STM32G474 + DRV8334** 上从零手写的无感 FOC：
+**42.5 kHz 电流环**、**龙伯格观测器 + PLL** 估转速、**CORDIC** 算 sin/cos，
+PI 参数不是试出来的，是按**零极点对消 + 数字延时补偿**算出来的。
 
-> **TL;DR** — Hand-written **sensorless FOC** on **STM32G474 + DRV8340S**,
-> targeting a **V2306 1950KV** drone motor (33 mΩ / 2.5 µH / 7 pole pairs).
-> A few hundred lines of float math, no vendor motor-control library.
->
-> - **42.5 kHz** current loop on a 170 MHz Cortex-M4, `sin/cos` by the **G4 CORDIC**
-> - No-load ceiling **~340 rps (20,400 rpm)** — set by the bus voltage, not the algorithm
-> - With a **5-inch H5146 prop** it runs stable at **~100 rps (6,000 rpm)**; above that
->   the **15 A current limit** (fixed by the shunt + amplifier range) is the wall,
->   not the voltage — there's still 40% bus headroom at that point
-> - Speed ripple at 50 rps: **σ = 0.014 rps (0.03%)**
-> - **Current sampling point follows the duty cycle** — without it, injecting `Id` inflates
->   the measured `Iq` by **+275%** (pure measurement artifact, not physics); after the fix
->   the real magnetic effect is only **+26%**
-> - All PI gains derived analytically (pole-zero cancellation + digital-delay compensation),
->   not trial-and-error
-> - ⚠️ **Research / hobby project, not production-ready.** R and L measured by hand,
->   speed loop tuned manually, validated on a single motor. See
->   [已知限制与不足](#已知限制与不足).
->
-> 中文一句话：**V2306 航模电机**上用 42.5 kHz 电流环跑无感 FOC —— 空载到 **340 rps**、
-> 带 5 寸桨稳定 **100 rps**、50 rps 时速度纹波只有 **0.03%**；
-> 参数不是试出来的，是按零极点对消 + 数字延迟补偿算出来的。
+> ⚠️ 研究 / 学习用工程，不是量产代码。单电机、单板验证过，参数需要按自己的硬件重标。
 
 ---
 
-## 本版的主要优化
+## 一、这套代码能做什么
 
-相比上一个版本（Release v1.0.0），这一版没有改控制结构，主要解决**工程上真实会咬人**的几个问题：
+| 项目 | 指标 |
+|---|---|
+| 控制方式 | 无感 FOC（电流环 + 速度环），启动用 V/F 开环 |
+| 电流环频率 | **42.5 kHz**（= PWM 频率，一个 PWM 周期算一次） |
+| 速度环频率 | 1.33 kHz（电流环 1/32 分频） |
+| PWM | HRTIM，42.5 kHz，边沿对齐、六路互补、死区 **100 ns** |
+| 电流采样 | 三电阻 2 mΩ + 驱动内置 CSA（20 V/V）→ **≈20 mA/LSB** |
+| 母线采样 | 71.5k/10.2k 分压 → OPAMP5 跟随 → ADC5 |
+| 观测器 | 龙伯格（Luenberger）线性观测器，带宽随转速自适应 |
+| 位置估计 | 锁相环（PLL），ωn = 1000 rad/s |
+| sin/cos | STM32G4 **CORDIC** 硬件外设（q1.31，6 周期） |
+| 上位机 | USB CDC：ASCII 命令下发 + JustFloat 波形上传 |
+| 实测速度环带宽 | **≈3.6 Hz**（−3 dB，幅频法实测） |
+| 过流保护 | 分流电阻 75 mV 阈值 → **37.5 A**，6 µs 消隐，故障模式锁存 |
 
-| 优化 | 做了什么 | 效果（实测）|
+---
+
+## 二、硬件平台
+
+### 2.1 主控与外设
+
+| 外设 | 用途 |
+|---|---|
+| HRTIM1（Master + Timer A/E/F） | 三相互补 PWM，Master 定时器产生 ADC 触发与中断 |
+| ADC1 / ADC2 / ADC3 | 三相电流（B / A / C），HRTIM_TRG1 触发，DMA 循环 |
+| ADC5 + OPAMP5 | 母线电压，跟随器隔离分压网络 |
+| SPI2 | DRV8334 配置与状态回读（32 位帧 + CRC8） |
+| USB（CDC） | 上位机通信 |
+| CORDIC | sin/cos |
+| TIM17 + DMA | WS2812 状态灯 |
+
+### 2.2 引脚映射
+
+| 信号 | 引脚 | 说明 |
 |---|---|---|
-| **① 切换前也算 Iq** | `Foc_Idq = Park(...)` 从 `if(OL_Cplt)` 里移到外面 | 切换瞬间掉速 **5.5 rps → 0** ✓ |
-| **② 承接电流要限幅** | 切换时把开环电流交给速度环积分，但限幅 3 A | 切换冲击峰值 **112 → 55 rps** ✓ |
-| **③ sin/cos 交给 CORDIC** | `Cordic_Sin_Cos()` 替代 `sinf`/`cosf` | 精度 **8.6e-7**（全圈 16 点验证）✓ |
-| **④ PLL 重写** | 改成**返回值返回角速度**（原来是输出指针）| 调用处少一层间接 ✓ |
-| **⑤ PLL 抗饱和** | `err` 限幅 ±1 / 反电势下限 50 mV / **无反电势不积分** / 积分限幅 | 不再发散 ✓（原来 3 次里 1 次飞掉）|
-| **⑥ 观测器带宽每拍更新** | `Lbg_Para_Update()` 从闭环分支里移出来 | 切换时带宽不再 4000→8000 突跳 ✓ |
-| **⑦ 停机可重启** | 新增 `PWM_Count_Start()`：`PWM_Start_ALL()` 只开输出，不开计数器 | 修掉"发指令没反应"✓ |
-| **⑧ 电流采样点跟随占空比** | 原来固定在周期末尾（正好采在纹波谷底），改成 `(CCR_Max + PWM_ARR)/2`，取三相下管中点 | 加 `Id` 后 `Iq` 虚增 **275% → 26%** ✓ 电流读数从 0.45 A（假）变 5 A（真）✓ |
-| **⑨ 中断耗时实测** | TIM2（10 MHz，1 tick=100 ns）在 `Foc()` 首尾取计数，USB 发 `c` 查询 | 实测 **12.9 µs 平均 / 14.0 µs 最大**，40 kHz 仍有 40% 余量 ✓ |
-| **⑩ 调试接口** | `Id_Ref`（USB 发 `"速度,Id"`，做弱磁/饱和实验）、`t` 固定占空比注入（看死区和采样波形）| 这两类实验都不用改代码重烧 ✓ |
-| **⑪ 观测器改为同步离散化** | `Lbg()` 里先算出电流误差 `err`，再**用同一个 err** 同步更新 `Î` 和 `Ê` | 实际极点回到设计值，高速角度误差明显减小 ✓ |
-| **⑫ 观测器/PLL 带宽提高** | `Lbg_w0` 上限 `10000 → 50000`；`PLL_OMEGAn` 从挂电流环改为 `Lbg_w0/20`；`ζ` 取 0.707 | 300 rps 时 PLL 相位滞后从 ~88° 降到 ~55° ✓ |
+| INLA / INHA | PA8 / PA9 | A 相 低侧 / 高侧（HRTIM TA1 / TA2） |
+| INLB / INHB | PC8 / PC9 | B 相 低侧 / 高侧（HRTIM TE1 / TE2） |
+| INLC / INHC | PC6 / PC7 | C 相 低侧 / 高侧（HRTIM TF1 / TF2） |
+| SOA / SOB / SOC | PB0 / PB1 / PB2 | 三相电流运放输出 → ADC3 / ADC1 / ADC2 |
+| Vm | PC3 | 母线分压 → OPAMP5 → ADC5 |
+| SPI2_NSCS / SCK / MISO / MOSI | — | DRV8334 配置口 |
+| nSLEEP / DRVOFF / nFAULT | — | 使能、输出关断、故障中断（EXTI15_10） |
 
-### ① 为什么这一条最关键
+> **注意方向**：`Tx1` 是低侧、`Tx2` 是高侧。搞反会直接炸管，移植时第一件事就是核对这句。
 
-原来的写法里 `Foc_Idq` 只在闭环分支内更新，**开环期间它一直是上电时的 0**。
-于是切换瞬间"把电流承接给速度环"拿到的是 0：
+### 2.3 驱动芯片 DRV8334 的关键配置
 
-```c
-Ref_Iq          = Foc_Idq.I_Q;                    // = 0  ✗
-Speed_Pid.Inte  = Foc_Idq.I_Q / Speed_Pid.Ki;     // = 0  ✗
-```
-
-速度环的比例项因为"给定 ≈ 反馈"也不出力 → **切换瞬间转矩掉到 0，纯靠滑行**，
-然后积分慢慢把转矩抬回来。把 `Park` 移到开环也算之后，承接才真正成立。
-
-### ② 为什么限幅是必要的
-
-开环（I-f）为了拖住转子，电流往往远大于稳态需求（本项目 10 A vs 需要 0.7 A）。
-把这 10 A **原样**灌进速度环积分，切换瞬间输出直接饱和 → 真的会冲上去；
-一点不承接 → 又会掉速。**限幅就是在这条线上取一个折中点**，本项目取 3 A。
-
-### ⑧ 采样点：一个"看起来像磁饱和"的测量陷阱
-
-原先采样位置是**写死的**：
-
-```c
-const uint32_t ADC_Sample_Point = PWM_ARR * (1.0f - ADC_SAMPLE_RATIO);  // 周期的 98.9%
-```
-
-看起来"留够转换时间"，实际上**永远落在下管导通的最后一点** —— 也就是电流纹波的**谷底**。
-
-对**小电感**电机这是致命的：
-
-```
-纹波峰值 ΔI = Vbus·D(1-D)/(L·f)
-
-换成 0.9 mH 的普通电机、15% 占空比 → ΔI ≈ 1.5 A（还能忍）
-本项目 2.5 µH 的航模电机、同样占空比 → ΔI ≈ 14 A ✗
-谷底比平均值低 7 A，电流读数直接失真
-```
-
-**更隐蔽的是它会伪装成"物理现象"**：给 `Id` 一定值时占空比分布改变，采样点相对中点的位置也跟着变，读数就变了。于是看起来像"加 `Id` 削弱了转矩"，实测 `Iq` 虚增 **275%** —— 但真实电磁转矩并没有变那么多。
-
-**改法**：把采样点设为**三相里最晚关断那相的下管中点**：
-
-```c
-uint16_t CCR_Max = (m1 > CCR.CCR_C) ? m1 : CCR.CCR_C;   // 三相最大占空比
-uint32_t ADC_Sample_Point = (CCR_Max + PWM_ARR) / 2;    // 该相下管中点
-ADC_Set_Sample_Point((uint16_t)ADC_Sample_Point);       // 每周期更新
-```
-
-这一点上**三相下管都导通**，采到的就是真实平均值。改完之后同一组实验：
-
-| `Id` 给定 | 改之前 `Iq` 变化 | 改之后 `Iq` 变化 |
+| 寄存器 | 值 | 含义 |
 |---|---|---|
-| +2 A | **+107%** ✗ | **+14%** ✓ |
-| +4 A | **+275%** ✗ | **+26%** ✓ |
-| −2 A | **−89%** ✗ | **−8%** ✓ |
-| −4 A | **−140%** ✗ | **−14%** ✓ |
+| `IC_CTRL2` | `0x0A06` → `0x8A06` | CSA 使能、GVDD 软启动、`ENABLE_DRV` |
+| `GD_CTRL1` | `0x0305` | 6x PWM、`DEADT=70 ns`、**按栅极输出插死区**、击穿保护 |
+| `GD_CTRL4` | `0x0200` | `IDRVP_CFG=1`（拉/灌电流分别配置） |
+| `GD_CTRL6` | `0x2C2C` | 拉电流 **1015 mA**（最大档） |
+| `GD_CTRL7` | `0x2C2C` | 灌电流 **2000 mA**（最大档） |
+| `CSA_CTRL` | `0x0444` | 共模 1/2 VREF、增益 **20 V/V** |
+| `MON_CTRL3` | `0x004A` | 分流过流 75 mV（=37.5 A）、6 µs、故障模式 |
 
-**剩下的 26% 才是真实的磁饱和/磁阻效应** ✓ 前面的 275% 全是测量假象。
+SPI 帧格式（手册 6.5 节）：
 
-### ⑨ 中断耗时：为什么 40 kHz 是可行的
-
-用 TIM2（预分频 17−1 → 10 MHz，**1 tick = 100 ns**）在 `Foc()` 的首尾取计数，累计最大值和平均值：
-
-```c
-const uint32_t _isr_t0 = TIM2->CNT;
-Foc_In_Loop();
-JF_Push(...);
-/* 出口处 */
-uint32_t _d = TIM2->CNT - _isr_t0;
+```
+SDI: A6..A0 | W0 | D15..D0 | CRC8     （32 位，CRC 覆盖前 3 字节）
+SDO: F | A6..A0 | D15..D0 | CRC8      （F 为故障位，地址为回读）
+CRC8: init 0xFF, poly 0x2F, MSB first
 ```
 
-USB 发 `c` 即可读回 `max=...tick ...us avg=...tick ...us n=...`。
+上电时序（`DRV_Init()` 里实现）：
 
-> 这个 `c` 命令只存在于当时的调试分支，**没有并入开源主线** —— 它要在 ISR 里加两条
-> `TIM2->CNT` 读取，属于一次性测量手段。下面的数字就是用那个分支测出来的。
+```
+nSLEEP 低 → 等 1 ms → nSLEEP 高 → 等 5 ms（内部 LDO/GVDD/VCP 建立）
+→ CLR_FLT（最多重试 3 次，每次等 nFAULT 释放 50 ms）
+→ 等 2 ms（自举预充电）→ DRVOFF 拉低 → 写寄存器 → 回读校验 → ENABLE_DRV
+```
 
-**实测（170 MHz，含电流环 + 观测器 + PLL + 遥测 + 外环）**：
+### 2.4 被控电机（验证用）
 
-| 控制频率 | 周期 | 平均负载 | 最坏负载 |
+```
+R  = 33 mΩ   （线电阻 60/66/64 mΩ，相电阻约 30/33/32 mΩ）
+Ld = Lq = 2.5 µH
+极对数 = 7
+母线 12 V，分流电阻 2 mΩ
+```
+
+---
+
+## 三、文件架构
+
+```
+project/
+├── Core/
+│   ├── Inc/
+│   │   ├── mc_basic.h       HAL 钩子层接口
+│   │   ├── mc_ctrl.h        控制层接口 + 数据结构
+│   │   ├── mc_math.h        数学层接口 + 数据结构
+│   │   ├── drv8334.h        驱动芯片寄存器定义与接口
+│   │   ├── jf.h             JustFloat 遥测接口
+│   │   ├── usb.h            USB 收发接口
+│   │   ├── rgb.h            WS2812 状态灯
+│   │   └── adc/hrtim/opamp/spi/dma/tim/cordic/...   CubeMX 生成
+│   └── Src/
+│       ├── mc_basic.c       ★ 硬件抽象：PWM / ADC / 采样点 / 电流换算 / CORDIC
+│       ├── mc_ctrl.c        ★ 控制核心：状态机、V/F 启动、电流环、速度环
+│       ├── mc_math.c        ★ 算法：Clark/Park/SVPWM/观测器/PLL/PID
+│       ├── drv8334.c        ★ 驱动芯片：SPI 帧、CRC、寄存器、故障
+│       ├── jf.c             ★ 遥测：环形缓冲 + USB 搬运
+│       ├── usb.c            ★ printf 重定向 + ASCII 命令接收
+│       ├── rgb.c            ★ 状态灯
+│       ├── main.c           初始化与主循环（只在 USER CODE 区改）
+│       ├── stm32g4xx_it.c   中断入口（USER CODE 区）
+│       └── adc/hrtim/opamp/spi/dma/tim/cordic/...   CubeMX 生成
+├── USB_Device/              CubeMX 生成的 USB 协议栈
+├── Drivers/                 HAL + CMSIS
+├── Middlewares/             USB Device Library
+├── cmake/                   工具链文件（arm-none-eabi-gcc）
+├── tools/                   构建 / 烧录脚本（PowerShell）
+├── CMakeLists.txt           构建入口（源文件用 GLOB 自动收集）
+├── CMakePresets.json        Debug / Release 预设
+├── project.ioc              CubeMX 工程（改外设从这里改）
+└── STM32G474xx_FLASH.ld     链接脚本
+```
+
+**分层原则**：越靠下的层越“认硬件”，越靠上的层越“纯算法”。
+
+```
+main.c / USB / 遥测
+      ↓
+mc_ctrl.c   控制逻辑（不直接碰 HAL 寄存器）
+      ↓
+mc_math.c   纯数学（不碰任何外设）
+      ↑
+mc_basic.c  唯一允许直接操作 HRTIM / ADC / OPAMP / CORDIC 的地方
+      ↓
+HAL / 寄存器
+```
+
+移植到新板子时，理论上**只改 `mc_basic.c` + `drv8334.c`**，`mc_math.c` 一行都不用动。
+
+---
+
+## 四、代码思路
+
+### 4.1 时间划分
+
+| 频率 | 在哪 | 干什么 |
+|---|---|---|
+| 42.5 kHz | `HAL_HRTIM_RepetitionEventCallback` | 采样电流 → 观测器 → PLL → Park → PI → SVPWM → 写比较值 → 重设采样点 |
+| 1.33 kHz | 同一个 ISR，32 分频 | 速度环 PI、参考斜坡 |
+| 主循环 | `while(1)` | 对齐任务、USB 命令解析、遥测打包上传、状态灯 |
+
+**中断里只做“取数 → 算 → 写寄存器”**，任何阻塞调用（`HAL_Delay`、带 tick 超时的 `HAL_xxx`）都禁止。
+
+### 4.2 启动流程
+
+```
+MX_xxx_Init()          CubeMX 外设初始化
+  ↓
+RGB_Init()             状态灯
+  ↓
+MC_Init()
+  ├─ DRV_Init()        驱动芯片上电时序 + 寄存器配置 + 回读校验
+  ├─ MC_Basic_Init()   OPAMP 启动 → ADC 自校准 → 默认采样点
+  │                    → ADC DMA 启动 → HRTIM 计数器启动（先不开输出）
+  ├─ FOC_Para_Calculation()  按模型算 PI 参数、电压限幅
+  └─ FOC_Vari_Reset()  清状态
+  ↓
+USB_Rx_Init(MC_Set_Speed)    注册“收到数字就设速度”的回调
+  ↓
+while(1)
+```
+
+> HRTIM **计数器一上电就常开**（ADC 触发和 FOC 中断都依赖它），
+> 只通过 `OENR/ODISR` 开关六路输出。
+
+### 4.3 状态机
+
+```
+                    Speed_ref == 0
+        ┌──────────────────────────────┐
+        ↓                              │
+   [ 停机 ] ── 输出关断，PID/观测器复位 ─┘
+        │ Speed_ref ≠ 0
+        ↓
+   [ 对齐 ]  主循环：矢量固定在 270°，0.6 V，200 ms
+        │
+        ↓
+   [ V/F 开环 ]  电压 0.3 V + 0.03 V/rps，加速度 2 rps/s，角度积分
+        │ PLL 估计转速 ≥ 20 rps
+        ↓
+   [ 闭环 FOC ]  Id*=0，Iq* 来自速度环；角度来自 PLL
+```
+
+* **对齐**放在主循环里做（要 `HAL_Delay(200)`），期间 ISR 不跑控制。
+* **V/F 开环**是为了在反电动势还很小的时候先把转子拖起来；
+  电压给“底部 + 斜率”而不是纯比例，否则 0 速时没有力矩。
+* 切闭环判据用 **PLL 估计转速**（不是开环给定），保证切换时观测器已经收敛。
+
+### 4.4 一次电流环都算了什么
+
+```
+MC_Get_Current()      三相电流（(2a-b-c)/3 重构，消共模偏置）
+   ↓
+Clark()               αβ
+   ↓
+LBG()                 龙伯格观测器 → 反电动势 Eαβ
+   ↓
+PLL()                 Eαβ → 角度 θ、电角速度 ωe
+   ↓
+CORDIC sin/cos(θ)     →  sinθ, cosθ
+   ↓
+Park()                Id, Iq
+   ↓
+PID(Id), PID(Iq)      →  Ud, Uq（带电压圆限幅）
+   ↓
+CORDIC sin/cos(θ+1.5T)   角度补偿（一拍半延时）
+   ↓
+Arc_Park()            Uαβ
+   ↓
+SVPWM()               中点钳位 → 三相占空比
+   ↓
+MC_Set_CMP()          写 HRTIM MASTER CMP1/2/3
+   ↓
+MC_Set_Sample_Point() 采样点挪到零矢量中点（跟随占空比）
+```
+
+### 4.5 电流环 PI 是怎么算出来的
+
+对象（dq 单轴）：
+
+```
+G(s) = 1 / (L·s + R)
+```
+
+PI 写成零点形式 `C(s) = Kp·(s + Ki/Kp)/s`，令 **`Ki/Kp = R/L`** 把电机极点抵消：
+
+```
+C·G = Kp/(L·s)   →   穿越频率 ωc = Kp/L
+Kp = L·ωc
+Ki = R·ωc
+```
+
+`ωc` 不是直接取期望带宽，而是先扣掉数字延时的相位损失。
+延时取 `Td = 1.5·Ts`（1 拍计算 + 半拍零阶保持），环路里是 `e^(−sTd)`，
+在带宽频率处产生 `ψ = ω_BW·Td` 的相位滞后。按闭环 −3 dB 定义解出：
+
+```
+|T(jω)|² = 1 / [cos²ψ + (ω/ωc − sinψ)²] = 1/2
+→  ωc = ω_BW · ( √(1 + sin²ψ) − sinψ )
+```
+
+本项目取 `ω_BW = 2π·f_sw/20`（经验值，一般取 f_sw/20 ~ f_sw/30）。
+
+**代入 42.5 kHz / 2.5 µH / 33 mΩ**：
+
+```
+ψ = 0.377 rad (21.6°) → ωc ≈ 0.6975·ω_BW ≈ 9312 rad/s → f_c ≈ 1.48 kHz
+Kp = 2.5e-6 × 9312 ≈ 0.0233 V/A
+Ki = 33e-3  × 9312 ≈ 0.307 V/(A·s)
+```
+
+### 4.6 观测器与 PLL
+
+龙伯格观测器（αβ 两轴各一套）：
+
+```
+dÎ/dt = (U − R·Î − E)/L + k1·(I − Î)
+dE/dt = k2·(I − Î)
+k1 = 2·BW − R/L
+k2 = −L·BW²
+```
+
+`BW` 按转速自适应：`BW = clamp(10·ωe, 1000, 80000)` rad/s。
+转速越低，观测器越慢（避免把电流噪声当成反电动势）。
+
+PLL（误差用反电动势归一化，避免幅值影响带宽）：
+
+```
+ε = (Eβ·cosθ − Eα·sinθ) / |E|
+kp = 2·0.95·ωn,  ki = ωn²,  ωn = 1000 rad/s
+ωe = ki·∫ε dt (+ kp·ε),  θ = ∫ωe dt
+```
+
+### 4.7 采样点为什么要跟着占空比走
+
+PWM 是“计数器到 CMP 置位、到周期复位”，所以**零矢量（三相下管全通）区间是 `[max(CMP), ARR]`**。
+电流在这个区间里是三角波，只有**中点**才是平均电流：
+
+```
+采样点 = (max(duty) + 1) / 2        （标幺，最后钳到 0.9375）
+```
+
+固定采样点（比如放在周期末尾）会采到纹波峰值，表现为“注入 Id 时 Iq 虚高”这类假象。
+
+### 4.8 关键参数一览（改电机时只看这张表）
+
+| 位置 | 参数 | 当前值 | 说明 |
 |---|---|---|---|
-| 21.25 kHz | 47.1 µs | 27% | 32% |
-| **40 kHz** | 25.0 µs | **51%** | **60%** |
-| 42.5 kHz | 23.5 µs | 54% | 63% |
-| 50 kHz | 20.0 µs | 64% | 75% ✗ |
-
-**结论：~47 kHz 是上限，40~42.5 kHz 可以放心用。**
-
-### ⑪ 观测器的离散化：一个"半隐式"的隐蔽 bug
-
-原来的 `Lbg()` 是这么写的：
-
-```c
-I_Alpha_Hat += (U_Alpha - R*I_Alpha_Hat - E_Alpha)/L/f
-             + K1*(I_Alpha - I_Alpha_Hat)/f;    // ← 用【旧】误差
-E_Alpha     += K2*(I_Alpha - I_Alpha_Hat)/f;    // ← 用【新】误差
-```
-
-**第一行已经把 `Î` 更新了**，第二行再算 `I − Î` 拿到的就是**另一个值**。
-这叫**半隐式欧拉**：状态更新的顺序改变了误差本身。
-
-问题在于 —— **`K1`/`K2` 是按"两个状态用同一个误差"推导出来的**。
-一旦变成半隐式，实际的闭环极点就不再是设计的 `−ω0`，收敛速度和阻尼都偏了，
-**而这一切在代码里完全看不出来**。
-
-**正确写法**：误差只算一次，然后同步更新
-
-```c
-float err_alpha = Iab.I_Alpha - I_Alpha_Hat;
-float err_beta  = Iab.I_Beta  - I_Beta_Hat;
-
-float dI_alpha = (U_Alpha - R*I_Alpha_Hat - E_Alpha)/L + K1*err_alpha;
-float dI_beta  = (U_Beta  - R*I_Beta_Hat  - E_Beta )/L + K1*err_beta;
-
-float dE_alpha = K2 * err_alpha;
-float dE_beta  = K2 * err_beta;
-
-I_Alpha_Hat += dI_alpha / f;
-I_Beta_Hat  += dI_beta  / f;
-E_Alpha     += dE_alpha / f;
-E_Beta      += dE_beta  / f;
-```
-
-**这是显式欧拉**，和理论推导一致 ✓
-
-### ⑫ PLL 的带宽应该挂观测器，不是挂电流环
-
-原本 `PLL_OMEGAn = IN_LOOP_OMEGAc / 15`（电流环带宽的 1/15）。
-但 PLL 的输入是**观测器输出的反电势**，它的上游是观测器，不是电流环。
-
-```c
-// 改成挂观测器带宽
-const float PLL_OMEGAn = Lbg_w0 / 20.0f;
-Pll_Lbg.Pll_Ki = PLL_OMEGAn * PLL_OMEGAn;
-Pll_Lbg.Pll_Kp = 2.0f * PLL_OMEGAn * 0.707f;   // ζ = 0.707
-```
-
-**同时把观测器带宽上限从 `10000` 抬到 `50000`** —— 原来的上限太低，
-实际转速 11 rps 左右就顶死了，之后观测器相对电频率越来越滞后。
-
-**PLL 自身的相位滞后**在 `ωe ≫ ωn` 时趋近 **−90°**（积分器主导），
-这是二阶带零点系统的固有特性，不是 bug。计算方式：
-
-```
-∠H(jω) = atan(2ζωn·ω / ωn²) − atan(2ζωn·ω / (ωn²−ω²))
-```
-
-**注意**：`ωn` 不等于 −3dB 带宽。纯二阶在 `ζ=0.707` 时带宽恰好等于 `ωn`，
-但**带零点后实际带宽约为 `ωn` 的 1.2~1.4 倍**。
-
-### 一个必须知道的代价
-
-提频**不是纯收益**，两个效应方向相反：
-
-```
-电流纹波  ∝ 1/f     → 提频改善 ✓（采样信噪比变好）
-死区误差  ∝ f       → 提频恶化 ✗（700 ns 死区在 23.5 µs 里占 3%）
-```
-
-死区误差是**固定电压偏差**（12 V 母线、42.5 kHz 时约 **0.71 V**），而空载 20 rps 只需要 0.42 V 的反电势 —— **误差比信号还大** ✗。所以空载低速时相电流波形会很难看，**带载后占空比变大就自然正常**。
+| `mc_ctrl.c` | `FOC_Motor.R` | 33 mΩ | 相电阻 |
+| `mc_ctrl.c` | `FOC_Motor.Ld/Lq` | 2.5 µH | 相电感 |
+| `mc_ctrl.c` | `Pole_Pairs` | 7 | 极对数 |
+| `mc_ctrl.c` | `In_fre` / `In_ex_div` | 42.5 kHz / 32 | 电流环 / 外环分频 |
+| `mc_ctrl.c` | `Dead_time` | 100 ns | 必须与 HRTIM 实际死区一致 |
+| `mc_ctrl.c` | 带宽系数 | `/20` | 电流环目标带宽 |
+| `mc_ctrl.c` | `Speed_threshood` | 20 rps | 切闭环阈值 |
+| `mc_ctrl.c` | `VF.Acceleration` | 2 rps/s | 开环加速度 |
+| `mc_ctrl.c` | 速度环 PI | 0.2 / 0.5 | 限幅 ±35 A |
+| `mc_basic.c` | `SAMPLE_RES` / `AMP_GAIN` | 2 mΩ / 20 | 电流换算 |
+| `mc_basic.c` | `VBUS_DIV` | 8.25 | 实测标定后的分压比 |
+| `hrtim.c` | 死区 | 136 计数 = 100 ns | 死区时钟 1.36 GHz |
 
 ---
 
-## 状态机
+## 五、上位机通信（USB CDC）
+
+### 5.1 下发命令（ASCII）
+
+一行一个数（`\r`/`\n` 结尾，或者空闲 20 ms 自动断帧），单位 **rps（机械转/秒）**：
 
 ```
-        USB 发数字（如 20.0）
-              │
-   ┌──────────▼──────────┐
-   │        IDLE         │  输出关闭，变量已复位
-   └──────────┬──────────┘
-              │ Foc_EN = 1
-   ┌──────────▼──────────┐
-   │       ALIGN         │  PWM 启动 + 固定矢量对齐 200 ms（HAL_Delay）
-   └──────────┬──────────┘
-              │ Zero_Cplt = 1
-   ┌──────────▼──────────┐
-   │     OPEN_LOOP       │  V/f 强拖，斜坡升速，观测器同时自由跟踪
-   └──────────┬──────────┘
-              │ 观测转速 ≥ CL_TH
-   ┌──────────▼──────────┐
-   │    CLOSED_LOOP      │  电流环 + 速度环，全程无感
-   └──────────┬──────────┘
-              │ USB 发 0（或 USB 超时 400 ms / 驱动报故障）
-              └──────────────► 回到 IDLE（清零所有状态，可再次启动）
+50        → 速度给定 50 rps（= 3000 rpm，7 极对 → 350 Hz 电频率）
+0         → 停机（关输出、复位 FOC 状态）
 ```
 
-实现上不是 `switch`，而是四个标志 + 一个主循环任务，**刻意保持轻量**：
+非零给定会被自动抬到 `Speed_threshood`（20 rps）以上，因为低于这个转速无法无感闭环。
 
-```c
-Init_Cplt   初始化完成
-Foc_EN      USB 指令要求运行
-Zero_Cplt   对齐完成，可以跑闭环
-OL_Cplt     开环 → 闭环已经切换
-```
+### 5.2 上传波形（JustFloat）
 
-**两个容易踩的坑（本项目都踩过）**：
+每帧 **28 字节**：6 个 float（小端）+ 帧尾 `00 00 80 7F`。VOFA+ 选 **JustFloat**、6 通道。
 
-1. **`HAL_Delay()` 不能放在中断里** —— HRTIM 中断是优先级 0，而 HAL 时基是 15，
-   `HAL_Delay` 在 HRTIM 中断里**永远不会返回**（SysTick 抢不进来）。
-   所以对齐动作放在主循环的 `MOTOR_Start_Task()` 里，中断里只做实时控制。
-2. **状态转移必须完整** —— `PWM_Start_ALL()` 只开了 6 路输出，**没有启动计数器**，
-   而 `PWM_Stop_ALL()` 会把计数器停掉。"停机一次之后再也启动不了"就是这么来的：
-   计数器不走 → 重复事件中断不触发 → ISR 不执行 → 表现为"发指令没反应"。
-
----
-
-## 和 STM32G4 的适配程度
-
-用到了 G4 的**核心外设**，但只用了一部分高级特性。逐项说明：
-
-| G4 特性 | 是否使用 | 说明 |
+| 通道 | 内容 | 单位 |
 |---|---|---|
-| **HRTIM**（高分辨率定时器）| ✅ 用它产生 6 路 PWM | **42.5 kHz**，`PWM_ARR = 32000-1`，靠主定时器比较值（MCMP1/2/3）改占空比；重复事件（MREP）触发控制中断 |
-| **CORDIC**（硬件三角函数）| ✅ `sin/cos` | 2 结果模式，6 次迭代，全圈 16 点实测最大误差 `8.6e-7` |
-| **ADC ×4** | ✅ 三相低边电流 + 母线电压 | 12 bit，42.5 MHz，采样点由 HRTIM 比较值定位，保证下管导通窗口 |
-| **USB FS** | ✅ CDC 虚拟串口 | JustFloat 遥测，**42.5 kHz × 28 B ≈ 1.19 MB/s** —— 已经吃满 12 Mbit 带宽，所以**不要在满速遥测时依赖串口命令回包**（会被 `USBD_BUSY` 丢掉）；要看波形就降速跑 |
-| **DMA** | ✅ ADC + USB | |
-| **FPU**（单精度）| ✅ 全程 float | ⚠️ 注意：newlib 里 `M_TWOPI` 是 **double**，误用会引入 `__adddf3`/`__divdf3` 软件浮点 |
-| **COMP ×7**（比较器）| ❌ 没用 | **这是最大的浪费** —— 可以用硬件做过流保护，也可以做无感六步换向的过零检测 |
-| **OPAMP ×6** | ❌ 没用 | 电流采样用的是外部 CS​A + 10 mΩ 低边电阻 |
-| **FMAC**（滤波/乘加加速器）| ❌ 没用 | 本项目没有数字滤波环节；如果加观测器低通或电流重构可以用上 |
-| **DAC / CCM SRAM / 硬件除法** | ❌ 没用 | |
+| 0 | Ia | A |
+| 1 | Ib | A |
+| 2 | Ic | A |
+| 3 | Vbus | V |
+| 4 | V/F 开环给定速度 | rps |
+| 5 | PLL 估计速度 | rps |
 
-**资源占用**（Release，`-O2`）：
-
-```
-FLASH  48,920 B / 128 KB   (37%)
-RAM    17,544 B / 128 KB   (13%)
-```
-
-余量很大，主要成本是 21 kHz 的控制中断（实测约 18 µs，占 47 µs 周期的 39%）。
-
-**一句话总结适配程度**：**用对了最关键的三个（HRTIM / CORDIC / 双 ADC）**，
-但 **COMP 完全没用** —— 想做六步方波或硬件过流保护时，这块是必须补上的。
+> `JF_Push()` 只写环形缓冲（255 帧），`JF_Task()` 在主循环里搬 USB；
+> 缓冲满就丢新帧，不会阻塞控制。
 
 ---
 
-## 实测效果
-<img width="1248" height="575" alt="image" src="https://github.com/user-attachments/assets/00bafacf-1d2d-41e2-98ee-263120f8bb99" />
+## 六、编译与烧录
 
-| 项目 | 结果 |
-|---|---|
-| 空载最高转速 | **约 340 rps（20,400 rpm）** —— 受母线电压限制，不是算法限制 |
-| 带桨稳定转速 | **约 100 rps（6,000 rpm）**，5 寸 H5146 桨；再高就撞 **15 A 电流限幅**（由采样量程决定），此时母线电压还剩 40% 余量 |
-| 电流环频率 | **42.5 kHz** |
-| 速度环频率 | 664 Hz（64 分频）|
-| **中断耗时** | **12.9 µs 平均 / 14.0 µs 最大**（170 MHz，含观测器 + PLL + 遥测 + 外环）|
-| **中断 CPU 占用** | 42.5 kHz 下约 **55%**（还有余量，理论上限约 47 kHz）|
-| **速度稳定性** | 50 rps 时 **σ = 0.014 rps（0.03%）** |
-| **相电流噪声** | 50 rps 空载 **σ = 0.47 A**（修正采样点 + 电流环带宽归一后）|
-| 电流采样点 | 跟随占空比，取三相下管中点 `(CCR_Max + PWM_ARR)/2` |
-
-> **测试条件**：单台 **V2306 1950KV**（Rs=33 mΩ / Ls=2.5 µH / 7 对极）、母线 12 V、室温、空载或 5 寸桨加载。
-> 这些数字说明"能跑成什么样"，不代表换一台电机、换一套硬件也能复现同样的上下限。
-
-**两个上限，分清是哪一种**：
+### 6.1 工具链
 
 ```
-空载 340 rps  → 电压撑出来的（反电势 ≈ 母线可用电压）
-带桨 100 rps  → 电流撑出来的（15 A 限幅，采样量程的硬限制）
+arm-none-eabi-gcc 14.3.1（ST 官方 bundle）
+CMake ≥ 3.22 + Ninja
 ```
 
-**要往上走的话**：空载那条只能提母线电压；带载那条要换更小的采样电阻或更大功率级，
-**跟算法无关**。
-
-## 为什么用线性观测器
-
-> ⚠️ **这一节的对比是在早期那台高电感电机上做的**（Rs=2.55 Ω / Ls=0.9 mH），
-> 不是现在这台的 V2306。留在这里是为了说明"低速段为什么线性观测器更合适"，
-> 但**数值不能直接外推到航模电机上** —— 航模电机电感小两个数量级，低速反电势更小，
-> 实际能用到的下限主要受电流采样噪声和死区误差限制。
-
-同一套硬件、同一个电机、同样的 PI 参数下，对比两种观测器的**角度误差**
-（用手持磁编码器 AS5600 作真值）：
-
-| 转速 | 龙伯格角度误差 | SMO 角度误差 |
-|---|---|---|
-| 1 rps | **±3°** | **±105°**（已失效，闭环会堵转）|
-| 2 rps | ±2° | ±18° |
-| 5 rps | ±2° | ±4° |
-| 10 rps | ±3° | ±1.5° |
-
-> 这是**同一台电机、同一套参数**下的对比。SMO 的失效点由 `Smo_K`、低通截止频率和采样率共同决定，
-> 换电机、换采样率后这个下限会变——不能据此得出"SMO 不行"的普遍结论，
-> 只能说它在这台电机 + 这个采样率下不适合低速。
-
-原因：SMO 的滑模输出是 ±Smo_K 的方波，靠低通滤波提取等效控制量。
-滑模纹波经低通后的残留约为 `Smo_K × fc / fs`，
-在 1 rps 时反电势幅值（约 0.22 V）已经和残留纹波同量级，
-角度估计自然失效。
-
-线性观测器没有 sign 函数，不存在这个噪声源——代价是对 R、L 参数更敏感。
-
-## 硬件
-
-| 部分 | 型号 / 参数 |
-|---|---|
-| MCU | STM32G474RBT3（170 MHz, CORDIC/FMAC, HRTIM）|
-| 栅极驱动 | DRV8340S（SPI 配置，内部死区）|
-| 电流采样 | 3× 低边 10 mΩ + 差分放大 ×10（量程 ±16.5 A，实际限幅 15 A）|
-| 母线电压采样 | 4:1 分压 |
-| 编码器（调试用）| AS5600，I2C DMA，12 bit |
-| 电机 | **V2306 1950KV**（相电阻 33 mΩ，相电感 2.5 µH，7 对极）|
-| 母线 | 12 V |
-| 负载 | 5 寸桨 **H5146**（带载测试用）|
-
-## 代码结构
-
-```
-Core/Src/mc_ctrl.c    FOC 主流程、状态机、PID、SVPWM 输出、USB 命令
-Core/Src/mc_math.c    Clark/Park、SVPWM、龙伯格观测器、PLL、CORDIC 三角
-Core/Src/cordic.c     CORDIC 外设初始化（含 CSR 配置）
-Core/Src/pid.c        PID 控制器（含积分限幅抗饱和）
-Core/Src/jf.c         JustFloat 格式遥测（VOFA+ 直接可看）
-Core/Src/drv8340s.c   DRV8340 SPI 配置与故障处理
-```
-
-## 编译与烧录
-
-需要 CMake + Ninja + ST 的 `st-arm-clang` 工具链。
+### 6.2 命令行
 
 ```bash
 cmake --preset Release
 cmake --build --preset Release
-
-STM32_Programmer_CLI -c port=SWD mode=UR -w build/Release/project.elf -v -rst
 ```
 
-> **注意**：`cmake/starm-clang.cmake` 里默认用**裸名字** `starm-clang`，
-> 依赖它在 PATH 上。如果改成完整路径，**必须带 `.exe`**（CMake 对完整路径不会自动补后缀）。
+产物：`build/Release/project.elf`
 
-> **`-rst` 不能省**：`mode=UR`（复位状态下连接）会一直按住 NRST，下载完不释放，
-> MCU 就停在复位里 —— 表现是**串口消失、板子没反应**。加上 `-rst` 才会做一次软件复位
-> 让新固件跑起来，**不需要接 NRST 线**，三线（CLK/DIO/GND）就够。
-
-## 使用
-
-USB CDC 虚拟串口，**直接发一个数字就是目标转速（rps）**：
+### 6.3 脚本 / VS Code
 
 ```
-20.0     -> 目标 20 rps
-20,2     -> 20 rps + Id 轴给定 2 A（弱磁 / 磁饱和实验用）
-0        -> 停机（回到 IDLE，可再次启动）
+tools/build_release.ps1     编译
+tools/flash_usb.ps1         USB DFU 烧录（需要 BOOT0 拉高后复位）
+tools/flash_swd.ps1         ST-Link 烧录
 ```
 
-**调试命令**（不烧固件就能做实验）：
+VS Code 里 `Ctrl+Shift+B` 直接调 `build_release.ps1`。
 
-```
-c        -> 打印中断耗时：max=...tick ...us  avg=...tick ...us  n=...
-            （TIM2 计时，1 tick = 100 ns）
-L5       -> A 半桥 5% 固定占空比，B 下管常通，C 悬空
-            电流走 A→B 串联，可用示波器看 B 相采样电阻测电感
-t10      -> A/B 两相 10% 固定占空比，C 相 0%
-            用于观察采样电阻上的电流纹波和采样窗口
-L0 / t0  -> 占空比归零（退出调试前先发这个）
-```
+---
 
-> 调试模式是**粘住**的：发过 `L`/`t` 之后正常控制不会自动恢复，
-> **断电重上电**或重新烧录即可退出。
+## 七、移植到新硬件
 
-遥测用 JustFloat 协议（6 通道 float + 尾帧 `00 00 80 7F`），
-可直接用 [VOFA+](https://www.vofa.plus/) 的 JustFloat 控件显示。
+按这个顺序做，每一步都能单独验证，出问题容易定位。
 
-| 通道 | 内容 |
-|---|---|
-| 1~3 | 三相电流 Ia / Ib / Ic (A) |
-| 4 | 转速 (rps) |
-| 5 | **d 轴电流 Id (A)** |
-| 6 | **q 轴电流 Iq (A)** |
+### 第 1 步：CubeMX 外设
 
-## 调参方法
+1. **HRTIM**：Master 定时器做时基（周期 32000、预分频 MUL8、重复计数 0），
+   Timer A/E/F 产生三对互补输出，`SET` 源接 `MASTER CMP1/2/3`，`RESET` 接周期；
+   Master `CMP4` 作为 ADC 触发；打开 Master 重复中断。
+2. **ADC1/2/3**：外部触发选 `HRTIM_TRG1`，采样时间 ≥ 47.5 周期，循环 DMA，溢出覆盖。
+3. **ADC5 + OPAMP5**：跟随器模式，输出接 ADC 内部通道。
+4. **SPI2**：主模式、16 位、CPOL=0 / CPHA=2Edge、约 10 MHz。
+5. **USB**：CDC，接收回调里 `USB_Rx_Handle()`。
+6. **死区**：直接在 CubeMX 里填，值 = 死区时间 × 死区时钟频率（本项目 100 ns × 1.36 GHz ≈ 136）。
 
-本项目的 PI 参数不是试出来的，按下面三步算出来：
+> CubeMX 里配了死区后，`hrtim.c` 里会有 `DTLOCK`，**运行期再改死区是改不动的**，必须从 .ioc 改。
 
-1. **零极点对消定比值**：`Ki/Kp = R/L`（代码里 `IN_LOOP_ki = PHASE_R*ωc`、`IN_LOOP_kp = PHASE_L*ωc`）
-2. **穿越频率定增益**：`Kp = ωc·L`，`Ki = ωc·R`
-3. **ωc 由目标带宽 + 数字延迟反推**
-
-第 3 步现在是**解析求解**，不再是手算近似：
+### 第 2 步：改 `mc_basic.c`
 
 ```c
-const float Current_Loop_OmegaBW = M_TWOPI_F * PWM_FRE / 25.0f;   // 目标带宽 rad/s
-const float OmegaBW_mlp_Td = Current_Loop_OmegaBW * IN_LOOP_Td;
-Cordic_Sin_Cos(OmegaBW_mlp_Td, &sin_wTd, &cos_wTd);
-
-// 把 e^{-sTd} 的相位滞后代入闭环特征方程，解出实际穿越频率 ωc
-const float IN_LOOP_OmegaC = sqrtf(
-    ((OmegaBW - sin_wTd)*(OmegaBW - sin_wTd)) / (2.0f - cos_wTd*cos_wTd));
+#define ADC_HANDLE_A/B/C    电流对应的 ADC 句柄
+#define PWM_TIMER_A/B/C     三相用哪几个 HRTIM 定时器
+#define PWM_CHANNEL_HA/LA … 高/低侧分别是哪个输出（最容易搞反！）
+#define SAMPLE_RES / AMP_GAIN   分流电阻与运放增益
+#define VBUS_DIV            母线分压比（先填标称，再用万用表标定）
 ```
 
-其中 `IN_LOOP_Td = 1.5 / IN_LOOP_FRE`（采样到占空比生效约 1.5 个控制周期，含零阶保持）。
+### 第 3 步：换驱动芯片（如果不是 DRV8334）
 
-**为什么不用 `ωc = π/(6·Td)`**：那是"纯延迟 + 60° 相位裕度"的粗略近似。
-实际被控对象是 `1/(R+Ls)` 串一个 `e^{-sTd}`，幅值和相位都随频率变，
-直接解方程比估算准，而且**换 PWM 频率时不用重新手调**。
+重写 `drv8334.c/h` 即可，接口保持：
 
-详见 [docs/调参方法.md](docs/调参方法.md)。
+```c
+bool DRV_Init(void);
+bool DRV_ClearFault(void);
+HAL_StatusTypeDef DRV_WriteReg(uint8_t reg, uint16_t data);
+HAL_StatusTypeDef DRV_ReadReg(uint8_t reg, uint16_t *data);
+```
 
-## 已知限制与不足
+要点：上电时序、`ENABLE_DRV` 之前必须先释放 `DRVOFF`、故障是**锁存**的（`CLR_FLT` + 重新使能两步）。
 
-坦率地说，这个项目的定位是**学习 / 验证**，不是能直接拿去做产品的代码。目前至少还缺：
+### 第 4 步：改电机参数
 
-**参数辨识**
-- `PHASE_R` / `PHASE_L` 是万用表或电桥手测后填进去的常量，**没有在线辨识**
-- 换电机要重新测量、重新算一遍 PI 参数
-- 电阻随温度漂移（铜约 +0.4 %/℃）没有补偿，大电流或长时间运行后观测器精度会下降
-- 没有对电感饱和建模
+`mc_ctrl.c` 的 `FOC_Para_Calculation()` 里填 `R / Ld / Lq / Pole_Pairs`，
+PI 参数会自动按 4.5 节的公式重算，不需要手调 Kp/Ki。
 
-**速度环仍是手调的**
-- 电流环和 PLL 的参数有明确解析依据（见 [docs/调参方法.md](docs/调参方法.md)）
-- 但速度环只有"比 PLL 慢 5 倍"这个经验起点，最终还是要看阶跃响应手动调
-- 没有自整定，也没有摩擦 / 齿槽转矩补偿
+### 第 5 步：按这个顺序验证
 
-**开环到闭环的承接是折中，不是最优**
-- 开环（V/f 强拖）的电流远大于稳态需求 —— 本项目 `OL_Uq = 1.5 V` 砸在 33 mΩ 上，
-  实测开环末期 `Iq` 会到 **28 A**，而 20 rps 稳态只要 1.8 A
-- 切换时"承接多少"本质是个取舍：承接多了会冲、承接少了会掉。
-  现在用的是**等效阶跃**（`Inte = Speed·Kp/Ki`，即切换瞬间给 `Ref_Iq = Speed·Kp`），
-  比直接承接开环电流温和得多（实测超调 45% vs 221%）
-- 真正的解法是**开环也做电流闭环（I/f with current control）**，
-  让切换两侧电流本来就接近，这是后续要做的事
+```
+① SPI 回读通过      → 读 IC_STAT1，DRV_STAT=1、FAULT=0
+② 静态矢量          → 手动给一个固定角度 + 小电压，确认有吸力、电流和理论值一致
+③ 电流采样           → 三相电流之和 ≈ 0；给已知电流看读数对不对
+④ 母线采样           → 和万用表对比，标定 VBUS_DIV
+⑤ 对齐              → 0.6 V / 200 ms，转子被吸住
+⑥ V/F 开环          → 慢慢加速，看 PLL 估计速度是否跟随
+⑦ 切闭环            → 到阈值后闭环，速度能稳在给定值
+```
 
-**验证范围有限**
-- 只在**一台电机、一套硬件**上验证过
-- 没有做温升、长时间连续运行的可靠性测试
-- 带载能力是"用手捏"测出来的，没有标准负载台架
+---
 
-**其他**
-- 低速下限依赖负载和惯量：现在这版开环切闭环阈值 `CL_TH = 10 rps`，
-  低于这个值仍由开环强拖；**10 rps 以下无感闭环在这台航模电机上没有验证过**
-- 无感不能从零速启动，必须先用开环把电机拖起来再切闭环
-- 死区补偿在本机上是**关闭**的 —— 42.5 kHz 下死区占比 2.98%（700 ns），
-  理论死区电压误差约 0.71 V，但补偿引入的相电流过零畸变风险更大，暂时不开
-- 电压输出必须留余量（`Valid_Ratio`），否则下管采样窗口消失、电流采样失效
-- **电流采样量程是硬限制**：10 mΩ + ×10 → ±16.5 A，软件限幅 15 A。
-  想要更大转矩只能改硬件，不是调参数能解决的
-- 编码器只用于调试和验证，不是产品功能
-- 没有实现弱磁；SPMSM 下 Id=0 已是最优，但换成 IPMSM 就缺 MTPA 这块
-- **COMP 完全没用**：没有硬件过流保护，也没有六步换向的过零检测
+## 八、几个容易踩的坑
 
-## 致谢
+| 坑 | 现象 | 原因 |
+|---|---|---|
+| 比较值写错定时器 | 电机没反应、电流很小 | `__HAL_HRTIM_SETCOMPARE` 要传 `HRTIM_TIMERINDEX_MASTER`（0x06），传 `HRTIM_TIMERID_MASTER`（0x01）会写进 Timer B |
+| 计数器被停掉 | 停机后再也无法启动 | 停机只关输出（`ODISR`），不要停计数器——ADC 触发和 FOC 中断都靠它 |
+| 母线读不到 | 速度为 0、PI 限幅为 0 | ADC5 是 HRTIM 触发的，计数器不跑就永远采不到 |
+| 采样点固定 | 电流读数虚高、纹波大 | 采样点必须跟随占空比到零矢量中点 |
+| 中断里调 HAL | 偶发卡死 / 输出不更新 | `HAL_HRTIM_*` 内部有锁，中断里抢不到会静默返回 `BUSY`；关键路径直接写寄存器 |
+| 切闭环不 bumpless | 切换瞬间失控、PLL 跑飞 | PI 从 0 输出起步 → 电压塌陷 → 反电动势消失 → PLL 积分跑飞 |
+| 驱动死区模式 | 电机不转 | `DEADT_MODE=1`（监测栅极）在某些栅极参数下会一直判违例 |
 
-- STM32 HAL / CubeMX 生成的框架代码（BSD-3-Clause，见各文件头）
-- TI DRV8340 数据手册
+---
 
-## License
+## 九、已知限制
 
-MIT，见 [LICENSE](LICENSE)。第三方组件（`Drivers/`、`Middlewares/`、`USB_Device/`）
-保留 ST 的 BSD-3-Clause 许可。
+1. **切闭环是硬切换**：PI 积分器没有预置成 V/F 的稳态电压，偶发切换瞬间 PLL 失锁。当前用“慢一点的开环加速度 + 较低阈值”规避，正确做法是 bumpless 预置。
+2. **速度环阻尼偏轻**：实测幅频在 0.5~1 Hz 有 1.1~1.17 倍的小峰，带宽 ≈3.6 Hz。
+3. **没有死区补偿**：100 ns 死区在低占空比时会带来电压畸变（约 0.4%）。
+4. **没有弱磁**：转速上限由母线电压和反电动势决定。
+5. **观测器带宽上限 80 krad/s** 对 23.5 µs 的采样周期偏大，高速时可能数值振荡。
+6. 只在**一台电机、一块板**上验证过。
+
+---
+
+## 十、许可
+
+MIT，见 [LICENSE](LICENSE)。
+第三方组件（HAL、CMSIS、USB Device Library）版权归 STMicroelectronics，见 [NOTICE.md](NOTICE.md)。

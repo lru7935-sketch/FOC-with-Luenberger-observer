@@ -33,27 +33,50 @@ enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME}
-    Core/Inc/rgb.h
-    Core/Inc/drv8340s.h
-    Core/Inc/jf.h
-    Core/Inc/usb.h
-
-    Core/Src/rgb.c
-    Core/Src/drv8340s.c
-    Core/Src/jf.c
-    Core/Src/usb.c
-    Core/Src/pid.c
-    Core/Inc/pid.h
-
-    # 电机控制分层（自己往里写）
-    Core/Inc/mc_math.h
-    Core/Src/mc_math.c
-    Core/Inc/mc_ctrl.h
-    Core/Src/mc_ctrl.c
-    )
+    Core/Inc/drv8334.h
+    Core/Src/mc_basic.c
+    Core/Inc/mc_basic.h)
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
+
+# ---------------------------------------------------------------------------
+# 自动收集用户源码
+#   Core/Src 下所有 *.c 里，扣掉已经由 CubeMX 加进目标的那些，剩下的全部加入。
+#   以后新建 .c/.h 放在 Core/Src、Core/Inc 里就不用再改这个文件了。
+#   CONFIGURE_DEPENDS 让文件增删后下一次 build 自动重新 configure。
+# ---------------------------------------------------------------------------
+# 收集所有已经由 CubeMX 编译的源文件（主目标 + 两个 OBJECT 库），用来去重
+set(_known_sources "")
+foreach(_tgt ${CMAKE_PROJECT_NAME} STM32_Drivers USB_Device_Library)
+    if(TARGET ${_tgt})
+        get_target_property(_tgt_sources ${_tgt} SOURCES)
+        if(_tgt_sources)
+            foreach(_s ${_tgt_sources})
+                get_filename_component(_s_abs "${_s}" ABSOLUTE)
+                list(APPEND _known_sources "${_s_abs}")
+            endforeach()
+        endif()
+    endif()
+endforeach()
+
+file(GLOB _core_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Core/Src/*.c)
+
+set(_user_sources "")
+foreach(_src ${_core_srcs})
+    get_filename_component(_src_abs "${_src}" ABSOLUTE)
+    list(FIND _known_sources "${_src_abs}" _idx)
+    if(_idx EQUAL -1)
+        list(APPEND _user_sources "${_src_abs}")
+    endif()
+endforeach()
+
+if(_user_sources)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE ${_user_sources})
+    list(LENGTH _user_sources _user_count)
+    string(REPLACE ";" "\n    " _user_list "${_user_sources}")
+    message(STATUS "自动加入用户源码 (${_user_count}):\n    ${_user_list}")
+endif()
 
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE

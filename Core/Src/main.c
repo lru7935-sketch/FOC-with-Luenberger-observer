@@ -19,26 +19,25 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "adc.h"
+#include "comp.h"
 #include "cordic.h"
+#include "dac.h"
 #include "dma.h"
 #include "hrtim.h"
 #include "i2c.h"
+#include "opamp.h"
+#include "rgb.h"
 #include "spi.h"
 #include "tim.h"
-#include "usart.h"
 #include "usb_device.h"
 #include "gpio.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "rgb.h"
-#include <stdint.h>
-#include <stdio.h>
-#include "drv8340s.h"
 #include "mc_ctrl.h"
-#include "jf.h"
+#include "mc_basic.h"
 #include "usb.h"
-#include "usbd_cdc.h"
+#include "jf.h"
 
 /* USER CODE END Includes */
 
@@ -108,19 +107,28 @@ int main(void)
   MX_HRTIM1_Init();
   MX_ADC2_Init();
   MX_ADC3_Init();
-  MX_ADC4_Init();
-  MX_SPI1_Init();
-  MX_SPI3_Init();
-  MX_USART2_UART_Init();
   MX_I2C1_Init();
-  MX_TIM3_Init();
-  MX_USART1_UART_Init();
   MX_USB_Device_Init();
   MX_CORDIC_Init();
-  MX_TIM2_Init();
+  MX_ADC5_Init();
+  MX_OPAMP1_Init();
+  MX_OPAMP2_Init();
+  MX_OPAMP3_Init();
+  MX_OPAMP5_Init();
+  MX_SPI2_Init();
+  MX_COMP3_Init();
+  MX_DAC1_Init();
+  MX_TIM17_Init();
+  MX_SPI1_Init();
+  MX_TIM1_Init();
   /* USER CODE BEGIN 2 */
   RGB_Init();
-  MOTOR_Init();
+  
+  MC_Init();
+
+  USB_Rx_Init(MC_Set_Speed);   /* USB 收到数值后直接送给速度给定 */
+
+  RGB_Set_Green(10);
 
   /* USER CODE END 2 */
 
@@ -128,14 +136,25 @@ int main(void)
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-    MOTOR_Start_Task();
-    JF_Task();                  
-    FOC_Usb_Task();             
 
-  }
+  MC_FindZero_Task();
+  USB_Rx_Task();
+
+  float ia,ib,ic;
+  MC_Get_Current(&ia, &ib, &ic);
+  float vbus = MC_Get_Vbus();
+
+  float vf_speed, cl_speed; uint8_t open_loop;
+  MC_Get_Debug(&vf_speed, &cl_speed, &open_loop);
+  /* ch4 = 开环给定速度(rps，闭环后停止变化)，ch5 = PLL 估计速度(rps) */
+  JF_Push(ia, ib, ic, vbus, vf_speed, cl_speed);
+  (void)open_loop;
+  JF_Task();
+
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
+  }
   /* USER CODE END 3 */
 }
 
@@ -160,8 +179,8 @@ void SystemClock_Config(void)
   RCC_OscInitStruct.HSI48State = RCC_HSI48_ON;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
   RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
-  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV2;
-  RCC_OscInitStruct.PLL.PLLN = 85;
+  RCC_OscInitStruct.PLL.PLLM = RCC_PLLM_DIV5;
+  RCC_OscInitStruct.PLL.PLLN = 68;
   RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
   RCC_OscInitStruct.PLL.PLLQ = RCC_PLLQ_DIV2;
   RCC_OscInitStruct.PLL.PLLR = RCC_PLLR_DIV2;
@@ -186,11 +205,7 @@ void SystemClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
-// int __io_putchar(int ch)
-// {
-//     HAL_UART_Transmit(&huart2, (uint8_t *)&ch, 1, 10);
-//     return ch;
-// }
+
 /* USER CODE END 4 */
 
 /**
@@ -202,6 +217,7 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+
   while (1)
   {
   }

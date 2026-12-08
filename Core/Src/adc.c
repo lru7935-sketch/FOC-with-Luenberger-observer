@@ -22,16 +22,43 @@
 
 /* USER CODE BEGIN 0 */
 
+/* 三路相电流 + 母线电压用 DMA 搬运（HRTIM_TRG1 触发） */
+DMA_HandleTypeDef hdma_adc1;
+DMA_HandleTypeDef hdma_adc2;
+DMA_HandleTypeDef hdma_adc3;
+DMA_HandleTypeDef hdma_adc5;
+
+static void ADC_DMA_Init(ADC_HandleTypeDef *hadc, DMA_HandleTypeDef *hdma,
+                         DMA_Channel_TypeDef *instance, uint32_t request)
+{
+    hdma->Instance = instance;
+    hdma->Init.Request = request;
+    hdma->Init.Direction = DMA_PERIPH_TO_MEMORY;
+    hdma->Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma->Init.MemInc = DMA_MINC_ENABLE;
+    hdma->Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma->Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    hdma->Init.Mode = DMA_CIRCULAR;
+    hdma->Init.Priority = DMA_PRIORITY_VERY_HIGH;
+
+    if (HAL_DMA_Init(hdma) != HAL_OK)
+    {
+        Error_Handler();
+    }
+
+    __HAL_LINKDMA(hadc, DMA_Handle, *hdma);
+}
+
 /* USER CODE END 0 */
 
 ADC_HandleTypeDef hadc1;
 ADC_HandleTypeDef hadc2;
 ADC_HandleTypeDef hadc3;
-ADC_HandleTypeDef hadc4;
+ADC_HandleTypeDef hadc5;
 DMA_HandleTypeDef hdma_adc1;
 DMA_HandleTypeDef hdma_adc2;
 DMA_HandleTypeDef hdma_adc3;
-DMA_HandleTypeDef hdma_adc4;
+DMA_HandleTypeDef hdma_adc5;
 
 /* ADC1 init function */
 void MX_ADC1_Init(void)
@@ -81,14 +108,12 @@ void MX_ADC1_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_11;
+  sConfig.Channel = ADC_CHANNEL_12;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_47CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
-  sConfig.OffsetNumber = ADC_OFFSET_1;
-  sConfig.Offset = 5;
-  sConfig.OffsetSign = ADC_OFFSET_SIGN_NEGATIVE;
-  sConfig.OffsetSaturation = ENABLE;
+  sConfig.OffsetNumber = ADC_OFFSET_NONE;
+  sConfig.Offset = 0;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -137,9 +162,9 @@ void MX_ADC2_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_14;
+  sConfig.Channel = ADC_CHANNEL_12;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_47CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
@@ -200,14 +225,12 @@ void MX_ADC3_Init(void)
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_5;
+  sConfig.Channel = ADC_CHANNEL_12;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_47CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
-  sConfig.OffsetNumber = ADC_OFFSET_1;
-  sConfig.Offset = 9;
-  sConfig.OffsetSign = ADC_OFFSET_SIGN_POSITIVE;
-  sConfig.OffsetSaturation = ENABLE;
+  sConfig.OffsetNumber = ADC_OFFSET_NONE;
+  sConfig.Offset = 0;
   if (HAL_ADC_ConfigChannel(&hadc3, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -217,68 +240,58 @@ void MX_ADC3_Init(void)
   /* USER CODE END ADC3_Init 2 */
 
 }
-/* ADC4 init function */
-void MX_ADC4_Init(void)
+/* ADC5 init function */
+void MX_ADC5_Init(void)
 {
 
-  /* USER CODE BEGIN ADC4_Init 0 */
+  /* USER CODE BEGIN ADC5_Init 0 */
 
-  /* USER CODE END ADC4_Init 0 */
+  /* USER CODE END ADC5_Init 0 */
 
   ADC_ChannelConfTypeDef sConfig = {0};
 
-  /* USER CODE BEGIN ADC4_Init 1 */
+  /* USER CODE BEGIN ADC5_Init 1 */
 
-  /* USER CODE END ADC4_Init 1 */
+  /* USER CODE END ADC5_Init 1 */
 
   /** Common config
   */
-  hadc4.Instance = ADC4;
-  hadc4.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
-  hadc4.Init.Resolution = ADC_RESOLUTION_12B;
-  hadc4.Init.DataAlign = ADC_DATAALIGN_RIGHT;
-  hadc4.Init.GainCompensation = 0;
-  hadc4.Init.ScanConvMode = ADC_SCAN_ENABLE;
-  hadc4.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
-  hadc4.Init.LowPowerAutoWait = DISABLE;
-  hadc4.Init.ContinuousConvMode = DISABLE;
-  hadc4.Init.NbrOfConversion = 2;
-  hadc4.Init.DiscontinuousConvMode = ENABLE;
-  hadc4.Init.NbrOfDiscConversion = 1;
-  hadc4.Init.ExternalTrigConv = ADC_EXTERNALTRIG_HRTIM_TRG1;
-  hadc4.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING;
-  hadc4.Init.DMAContinuousRequests = ENABLE;
-  hadc4.Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
-  hadc4.Init.OversamplingMode = DISABLE;
-  if (HAL_ADC_Init(&hadc4) != HAL_OK)
+  hadc5.Instance = ADC5;
+  hadc5.Init.ClockPrescaler = ADC_CLOCK_SYNC_PCLK_DIV4;
+  hadc5.Init.Resolution = ADC_RESOLUTION_12B;
+  hadc5.Init.DataAlign = ADC_DATAALIGN_RIGHT;
+  hadc5.Init.GainCompensation = 0;
+  hadc5.Init.ScanConvMode = ADC_SCAN_DISABLE;
+  hadc5.Init.EOCSelection = ADC_EOC_SINGLE_CONV;
+  hadc5.Init.LowPowerAutoWait = DISABLE;
+  hadc5.Init.ContinuousConvMode = DISABLE;
+  hadc5.Init.NbrOfConversion = 1;
+  hadc5.Init.DiscontinuousConvMode = DISABLE;
+  hadc5.Init.ExternalTrigConv = ADC_EXTERNALTRIG_HRTIM_TRG1;
+  hadc5.Init.ExternalTrigConvEdge = ADC_EXTERNALTRIGCONVEDGE_RISING;
+  hadc5.Init.DMAContinuousRequests = ENABLE;
+  hadc5.Init.Overrun = ADC_OVR_DATA_OVERWRITTEN;
+  hadc5.Init.OversamplingMode = DISABLE;
+  if (HAL_ADC_Init(&hadc5) != HAL_OK)
   {
     Error_Handler();
   }
 
   /** Configure Regular Channel
   */
-  sConfig.Channel = ADC_CHANNEL_4;
+  sConfig.Channel = ADC_CHANNEL_VOPAMP5;
   sConfig.Rank = ADC_REGULAR_RANK_1;
-  sConfig.SamplingTime = ADC_SAMPLETIME_6CYCLES_5;
+  sConfig.SamplingTime = ADC_SAMPLETIME_47CYCLES_5;
   sConfig.SingleDiff = ADC_SINGLE_ENDED;
   sConfig.OffsetNumber = ADC_OFFSET_NONE;
   sConfig.Offset = 0;
-  if (HAL_ADC_ConfigChannel(&hadc4, &sConfig) != HAL_OK)
+  if (HAL_ADC_ConfigChannel(&hadc5, &sConfig) != HAL_OK)
   {
     Error_Handler();
   }
+  /* USER CODE BEGIN ADC5_Init 2 */
 
-  /** Configure Regular Channel
-  */
-  sConfig.Channel = ADC_CHANNEL_5;
-  sConfig.Rank = ADC_REGULAR_RANK_2;
-  if (HAL_ADC_ConfigChannel(&hadc4, &sConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN ADC4_Init 2 */
-
-  /* USER CODE END ADC4_Init 2 */
+  /* USER CODE END ADC5_Init 2 */
 
 }
 
@@ -314,12 +327,11 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     __HAL_RCC_GPIOB_CLK_ENABLE();
     /**ADC1 GPIO Configuration
     PB1     ------> ADC1_IN12
-    PB12     ------> ADC1_IN11
     */
-    GPIO_InitStruct.Pin = UB_Pin|SOB_Pin;
+    GPIO_InitStruct.Pin = SOB_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    HAL_GPIO_Init(SOB_GPIO_Port, &GPIO_InitStruct);
 
     /* ADC1 DMA Init */
     /* ADC1 Init */
@@ -340,6 +352,8 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     __HAL_LINKDMA(adcHandle,DMA_Handle,hdma_adc1);
 
   /* USER CODE BEGIN ADC1_MspInit 1 */
+
+    ADC_DMA_Init(adcHandle, &hdma_adc1, DMA1_Channel1, DMA_REQUEST_ADC1);
 
   /* USER CODE END ADC1_MspInit 1 */
   }
@@ -367,12 +381,11 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     __HAL_RCC_GPIOB_CLK_ENABLE();
     /**ADC2 GPIO Configuration
     PB2     ------> ADC2_IN12
-    PB11     ------> ADC2_IN14
     */
-    GPIO_InitStruct.Pin = UA_Pin|SOA_Pin;
+    GPIO_InitStruct.Pin = SOC_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    HAL_GPIO_Init(SOC_GPIO_Port, &GPIO_InitStruct);
 
     /* ADC2 DMA Init */
     /* ADC2 Init */
@@ -393,6 +406,8 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     __HAL_LINKDMA(adcHandle,DMA_Handle,hdma_adc2);
 
   /* USER CODE BEGIN ADC2_MspInit 1 */
+
+    ADC_DMA_Init(adcHandle, &hdma_adc2, DMA1_Channel2, DMA_REQUEST_ADC2);
 
   /* USER CODE END ADC2_MspInit 1 */
   }
@@ -420,12 +435,11 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
     __HAL_RCC_GPIOB_CLK_ENABLE();
     /**ADC3 GPIO Configuration
     PB0     ------> ADC3_IN12
-    PB13     ------> ADC3_IN5
     */
-    GPIO_InitStruct.Pin = UC_Pin|SOC_Pin;
+    GPIO_InitStruct.Pin = SOA_Pin;
     GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
     GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+    HAL_GPIO_Init(SOA_GPIO_Port, &GPIO_InitStruct);
 
     /* ADC3 DMA Init */
     /* ADC3 Init */
@@ -447,13 +461,15 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
 
   /* USER CODE BEGIN ADC3_MspInit 1 */
 
+    ADC_DMA_Init(adcHandle, &hdma_adc3, DMA1_Channel3, DMA_REQUEST_ADC3);
+
   /* USER CODE END ADC3_MspInit 1 */
   }
-  else if(adcHandle->Instance==ADC4)
+  else if(adcHandle->Instance==ADC5)
   {
-  /* USER CODE BEGIN ADC4_MspInit 0 */
+  /* USER CODE BEGIN ADC5_MspInit 0 */
 
-  /* USER CODE END ADC4_MspInit 0 */
+  /* USER CODE END ADC5_MspInit 0 */
 
   /** Initializes the peripherals clocks
   */
@@ -464,43 +480,35 @@ void HAL_ADC_MspInit(ADC_HandleTypeDef* adcHandle)
       Error_Handler();
     }
 
-    /* ADC4 clock enable */
+    /* ADC5 clock enable */
     HAL_RCC_ADC345_CLK_ENABLED++;
     if(HAL_RCC_ADC345_CLK_ENABLED==1){
       __HAL_RCC_ADC345_CLK_ENABLE();
     }
 
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-    /**ADC4 GPIO Configuration
-    PB14     ------> ADC4_IN4
-    PB15     ------> ADC4_IN5
-    */
-    GPIO_InitStruct.Pin = STEMP_Pin|SVBUS_Pin;
-    GPIO_InitStruct.Mode = GPIO_MODE_ANALOG;
-    GPIO_InitStruct.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
-
-    /* ADC4 DMA Init */
-    /* ADC4 Init */
-    hdma_adc4.Instance = DMA2_Channel2;
-    hdma_adc4.Init.Request = DMA_REQUEST_ADC4;
-    hdma_adc4.Init.Direction = DMA_PERIPH_TO_MEMORY;
-    hdma_adc4.Init.PeriphInc = DMA_PINC_DISABLE;
-    hdma_adc4.Init.MemInc = DMA_MINC_ENABLE;
-    hdma_adc4.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
-    hdma_adc4.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
-    hdma_adc4.Init.Mode = DMA_CIRCULAR;
-    hdma_adc4.Init.Priority = DMA_PRIORITY_LOW;
-    if (HAL_DMA_Init(&hdma_adc4) != HAL_OK)
+    /* ADC5 DMA Init */
+    /* ADC5 Init */
+    hdma_adc5.Instance = DMA1_Channel4;
+    hdma_adc5.Init.Request = DMA_REQUEST_ADC5;
+    hdma_adc5.Init.Direction = DMA_PERIPH_TO_MEMORY;
+    hdma_adc5.Init.PeriphInc = DMA_PINC_DISABLE;
+    hdma_adc5.Init.MemInc = DMA_MINC_ENABLE;
+    hdma_adc5.Init.PeriphDataAlignment = DMA_PDATAALIGN_HALFWORD;
+    hdma_adc5.Init.MemDataAlignment = DMA_MDATAALIGN_HALFWORD;
+    hdma_adc5.Init.Mode = DMA_CIRCULAR;
+    hdma_adc5.Init.Priority = DMA_PRIORITY_VERY_HIGH;
+    if (HAL_DMA_Init(&hdma_adc5) != HAL_OK)
     {
       Error_Handler();
     }
 
-    __HAL_LINKDMA(adcHandle,DMA_Handle,hdma_adc4);
+    __HAL_LINKDMA(adcHandle,DMA_Handle,hdma_adc5);
 
-  /* USER CODE BEGIN ADC4_MspInit 1 */
+  /* USER CODE BEGIN ADC5_MspInit 1 */
 
-  /* USER CODE END ADC4_MspInit 1 */
+    ADC_DMA_Init(adcHandle, &hdma_adc5, DMA1_Channel4, DMA_REQUEST_ADC5);
+
+  /* USER CODE END ADC5_MspInit 1 */
   }
 }
 
@@ -520,9 +528,8 @@ void HAL_ADC_MspDeInit(ADC_HandleTypeDef* adcHandle)
 
     /**ADC1 GPIO Configuration
     PB1     ------> ADC1_IN12
-    PB12     ------> ADC1_IN11
     */
-    HAL_GPIO_DeInit(GPIOB, UB_Pin|SOB_Pin);
+    HAL_GPIO_DeInit(SOB_GPIO_Port, SOB_Pin);
 
     /* ADC1 DMA DeInit */
     HAL_DMA_DeInit(adcHandle->DMA_Handle);
@@ -543,9 +550,8 @@ void HAL_ADC_MspDeInit(ADC_HandleTypeDef* adcHandle)
 
     /**ADC2 GPIO Configuration
     PB2     ------> ADC2_IN12
-    PB11     ------> ADC2_IN14
     */
-    HAL_GPIO_DeInit(GPIOB, UA_Pin|SOA_Pin);
+    HAL_GPIO_DeInit(SOC_GPIO_Port, SOC_Pin);
 
     /* ADC2 DMA DeInit */
     HAL_DMA_DeInit(adcHandle->DMA_Handle);
@@ -566,9 +572,8 @@ void HAL_ADC_MspDeInit(ADC_HandleTypeDef* adcHandle)
 
     /**ADC3 GPIO Configuration
     PB0     ------> ADC3_IN12
-    PB13     ------> ADC3_IN5
     */
-    HAL_GPIO_DeInit(GPIOB, UC_Pin|SOC_Pin);
+    HAL_GPIO_DeInit(SOA_GPIO_Port, SOA_Pin);
 
     /* ADC3 DMA DeInit */
     HAL_DMA_DeInit(adcHandle->DMA_Handle);
@@ -576,28 +581,22 @@ void HAL_ADC_MspDeInit(ADC_HandleTypeDef* adcHandle)
 
   /* USER CODE END ADC3_MspDeInit 1 */
   }
-  else if(adcHandle->Instance==ADC4)
+  else if(adcHandle->Instance==ADC5)
   {
-  /* USER CODE BEGIN ADC4_MspDeInit 0 */
+  /* USER CODE BEGIN ADC5_MspDeInit 0 */
 
-  /* USER CODE END ADC4_MspDeInit 0 */
+  /* USER CODE END ADC5_MspDeInit 0 */
     /* Peripheral clock disable */
     HAL_RCC_ADC345_CLK_ENABLED--;
     if(HAL_RCC_ADC345_CLK_ENABLED==0){
       __HAL_RCC_ADC345_CLK_DISABLE();
     }
 
-    /**ADC4 GPIO Configuration
-    PB14     ------> ADC4_IN4
-    PB15     ------> ADC4_IN5
-    */
-    HAL_GPIO_DeInit(GPIOB, STEMP_Pin|SVBUS_Pin);
-
-    /* ADC4 DMA DeInit */
+    /* ADC5 DMA DeInit */
     HAL_DMA_DeInit(adcHandle->DMA_Handle);
-  /* USER CODE BEGIN ADC4_MspDeInit 1 */
+  /* USER CODE BEGIN ADC5_MspDeInit 1 */
 
-  /* USER CODE END ADC4_MspDeInit 1 */
+  /* USER CODE END ADC5_MspDeInit 1 */
   }
 }
 

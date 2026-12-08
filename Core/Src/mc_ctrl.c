@@ -1,776 +1,370 @@
 #include "mc_ctrl.h"
-#include "adc.h"
-#include "drv8340s.h"
-#include "hrtim.h"
-#include "i2c.h"
-#include "main.h"
-#include "pid.h"
-#include "rgb.h"
-#include "stm32g4xx_hal.h"
-#include "stm32g4xx_hal_cordic.h"
-#include "stm32g4xx_hal_hrtim.h"
-#include "stm32g4xx_hal_tim.h"
-#include "tim.h"
-#include "usbd_cdc_if.h"
-#include "jf.h"                                    
+#include "drv8334.h"
+#include "mc_basic.h"
+#include "mc_math.h"
+#include "stm32g474xx.h"
 #include <math.h>
-#include <stdint.h>
-#include <stdlib.h>
 
-/***********************手动配置****************************** */
+Motor_Typedef FOC_Motor;
+Controller_Typedef FOC_Controller;
 
-/*电机本体*/
-const float PHASE_R     = 33e-3f;//相电阻
-const float PHASE_L     = 2.5e-6f;//相电感
-const uint8_t POLE_PAIRS = 7;//极对数
+static Sampe_Typedef FOC_Sample;
 
-/*ADC采样*/
-const float ADC_VREF = 3.3f;//ADC参考电压
-const uint32_t ADC_FULL=4095;//ADC量程12位
-const float ADC_FRE = 42.5e6;//ADC工作频率，单位hz
-const float ADC_CYCLE = 6.5f+12.5f;//ADC转换耗时，单位cycle，前一项是保持时间，后一项是转换时间，如果ADC是16位，改成“+16.5f”
+static volatile StateMachine_Typedef MC_State;
+static bool Was_Enabled = false;
 
+static ABC_Typedef FOC_IABC;
+static AlphaBeta_Typedef FOC_UAlphaBeta;
+static AlphaBeta_Typedef FOC_IAlphaBeta;
+static DQ_Typedef FOC_Idq;
+static DQ_Typedef FOC_Udq;
 
-/*电流采样*/
-const float SAMPLE_RES = 0.01f;//采样电阻，单位Ω
-const float AMP_GAIN = 10.0f;//CSA倍率
+static VF_Typedef FOC_VF;
+static CL_Typedef FOC_CL;
 
-/*电压采样*/
-const float VBUS_DIV=4.0f;//母线采样分压
+static LBG_Typedef FOC_LBG;
+static PLL_Typedef FOC_PLL;
 
-/*PWM*/
-const float PWM_FRE = 42500.0f;//PWM频率
-const uint16_t PWM_ARR = (32000-1);//PWM自动重装值
-const uint16_t PWM_CCR_MIN = 40;//PWM最小比较值
+static Pid_Typedef FOC_PID_Id;
+static Pid_Typedef FOC_PID_Iq;
 
-/*死区时间*/
-const uint16_t DEAD_TIME = 600U;//600ns，实际死区时间（上管完全关断->下管完全打开），不是单片机这边配置的死区时间。
-const uint16_t BLANK_TIME = 800U;//ns，消隐时间，调大会吃掉可用电压，但是会保护采样
+static Pid_Typedef FOC_PID_Speed;
 
-/*控制频率*/
-const float IN_LOOP_FRE = 42500.0f;//电流环频率internal_loop_frequency
-const uint32_t IN_EX_DIV = 64;//内外环分频internal_external_division
+static void FOC_Para_Calculation(void);
+static void FOC_Vari_Reset(void);
 
-/*开环参数*/
-const float OL_Uq = 1.2f;  //开环的q轴电压，按需调整，这里给默认值，必须确保你给的电压能支持下面这个加速度
-const float OL_ACCE = 10.0f; //开环加速度open_loop_accelerate，单位rps/s
+static void FOC_StateMachine(void);
+static void FOC_StateMachine_Reset(void);
 
-/*闭环参数*/
-const float CL_TH = 20.0f;   //切闭环阈值close_loop_threshood，单位rps
-const float CL_ACCE = 100.0f;//闭环最大加速度close_loop_accelerate，如果负载比较大，这个值不是很重要，可以往大调；负载如果比较小，或者电机转矩很大，可以设定该值对加速度做限制
+static void FOC_Run(void);
 
-const float Lbg_w0_Default = 5000.0f;//一般不用改，只是一个初始值，后面实际值会自适应
+static void FOC_VF_Drv(void);
+static void FOC_VF_Reset(void);
 
-/***********************自动计算*******************************/
+static void FOC_Internal_Loop(void);
+static void FOC_External_Loop(void);
+static void FOC_CL_Reset(void);
 
-const uint32_t PWM_PERIOD = (uint32_t) 1e9/PWM_FRE;//单位ns
+static void FOC_Para_Calculation(void)
+{
+    FOC_Motor.R                     = 33e-3f;
+    FOC_Motor.Ld                    = 2.5e-6f;
+    FOC_Motor.Lq                    = 2.5e-6f;
+    FOC_Motor.Pole_Pairs            = 7;
+    FOC_Motor.Lambda                = 0;   //  不用磁链观测器可以不写
 
-const float DEAD_RATIO = (float) DEAD_TIME/PWM_PERIOD;
+    FOC_Controller.In_fre           = 42.5e3;
+    FOC_Controller.In_dt            = 1.0f / FOC_Controller.In_fre;
+    FOC_Controller.In_ex_div        = 32;
+    FOC_Controller.Ex_fre           = FOC_Controller.In_fre / FOC_Controller.In_ex_div;
+    FOC_Controller.Ex_dt            = 1.0f / FOC_Controller.Ex_fre;
+    FOC_Controller.PWM_fre          = 42.5e3;
+    FOC_Controller.PWM_period       = 1.0f / FOC_Controller.PWM_fre;
+    FOC_Controller.Dead_time        = 100e-9;
 
-const float ADC_SAMPLE_RATIO = ADC_CYCLE*PWM_FRE*1.2f/ADC_FRE;//这里×1.2是给采样留一点余量
+    FOC_VF.VF_rate                  = 0.025f;
+    FOC_VF.Acceleration             = 8.0f;
 
-const float BLANK_RATIO = (float) BLANK_TIME/PWM_PERIOD;
+    FOC_CL.Speed_threshood          = 20.0f;
+    FOC_CL.Acceleration             = 200.0f;
 
-const uint16_t ADC_Sample_Point_Max = (uint16_t) PWM_ARR*(1.0f-ADC_SAMPLE_RATIO);//采样位置
+    FOC_Sample.ADC_fre              = 42.5e6;
+    FOC_Sample.Acquisition_cycle    = 47.5f;
+    FOC_Sample.Conversion_cycle     = 12.5f;
+    FOC_Sample.Blank_time           = 200e-9;
 
-const float EX_LOOP_FRE = IN_LOOP_FRE/IN_EX_DIV;//外环频率external_loop_frequency
+    const float current_loop_bw     = M_TWOPI_F * FOC_Controller.PWM_fre / 20.0f;
 
-const float Speed_Step = CL_ACCE / EX_LOOP_FRE;//限制最大加速度
+    FOC_LBG.BW_default              = 5000.0f;
+    FOC_LBG.BW                      = FOC_LBG.BW_default;
 
-/***********************初始化参数，无需配置*******************************/
+    FOC_PLL.BW                      = 1000.0f;
 
-/***************状态机*****************/
+    const float Td                  = 1.5f * FOC_Controller.PWM_period;
+    const float psi                 = current_loop_bw * Td;
+    float sin_psi, cos_psi;
+    MC_Cordic_Sin_Cos(psi, &sin_psi, &cos_psi);
+    const float omega_c             = (sqrtf(sin_psi * sin_psi + 1) - sin_psi) * current_loop_bw;
+    const float kp                  = FOC_Motor.Lq * omega_c;
+    const float ki                  = FOC_Motor.R * omega_c;
 
-/*
-基本过程是Init_Cplt在初始化之后置1，然后允许判断Foc_EN，在用户发不等于0的数之后置1，再判断Zero_Cplt
-Zero_Cplt如果是0，不会进入旋转状态。主循环判断Init_Cplt完成Foc_EN=1且为对齐时进行对齐，再把Zero_Cplt置1
-最后进入强拖，到达阈值之后切闭环。如果用户发送0，则关闭PWM并清空FOC状态。
-*/
+    const float dead_time_ratio     = FOC_Controller.Dead_time / FOC_Controller.PWM_period;
+    const float blank_time_ratio    = FOC_Sample.Blank_time / FOC_Controller.PWM_period;
+    const float sample_time_ratio   = (FOC_Sample.Acquisition_cycle + FOC_Sample.Conversion_cycle) 
+                                    / (FOC_Sample.ADC_fre * FOC_Controller.PWM_period);
 
-volatile uint8_t Init_Cplt = 0;
+    FOC_Controller.Avaiable_ratio   = (1.0f - dead_time_ratio - blank_time_ratio - 2.0f * sample_time_ratio);
 
-volatile uint8_t Foc_EN = 0;//foc_enable
+    PID_Init(&FOC_PID_Id, kp, ki, 0, FOC_Controller.In_dt, MC_Get_Vbus() * FOC_Controller.Avaiable_ratio, - MC_Get_Vbus() * FOC_Controller.Avaiable_ratio);
+    PID_Init(&FOC_PID_Iq, kp, ki, 0, FOC_Controller.In_dt, MC_Get_Vbus() * FOC_Controller.Avaiable_ratio, - MC_Get_Vbus() * FOC_Controller.Avaiable_ratio);
 
-volatile uint8_t Zero_Cplt = 0;//Zero_complete
-volatile uint8_t OL_Cplt = 0;//open_loop_complete
-volatile uint16_t Ex_Cnt=0;//external_count
-
-static float OL_Speed = 0.0f;
-static float OL_Angle_q = 0.0f;
-
-static float Speed =0.0f;       static float Omega_E = 0.0f;
-static float Angle_q = 0.0f;    static float sin_Angle_q = 0.0f;    static float cos_Angle_q = 0.0f;
-
-static float Ref_Speed = 0.0f;
-static volatile float Id_Ref = 0.0f;   /* Id 轴电流给定：USB 发送 "速度,Id" 时第二个数写入这里 */
-static float Ref_Ramp = 0.0f;//速度备份,用于斜坡响应参考值
-static float Ref_Iq = 0.0f;//q轴参考电流，由速度环给定
-
-static float V_max = 0.0f;
-
-    Lbg_Obs_typedef Lbg = {0};
-    Pll_Typedef Pll_Lbg = {0};
-
-    Iabc_Typedef Foc_Iabc = {0};
-    Iab_Typedef  Foc_Iab  = {0};
-    Idq_Typedef  Foc_Idq  = {0};
-    Udq_Typedef  Foc_Udq  = {0};
-    Uab_Typedef  Foc_Uab  = {0};
-    Eab_Typedef  Foc_Eab  = {0};
-
-    Pid_Typedef    Iq_Pid;
-    Pid_Typedef    Id_Pid;
-    Pid_Typedef    Speed_Pid;
-
-    Pid_Typedef    OL_Iq_Pid;
-    Pid_Typedef    OL_Id_Pid;
-
-#define ADC_BUF_LEN 1//电流采样ADC缓冲区数组长度
-static volatile uint16_t Adc_Buf_A[ADC_BUF_LEN];
-static volatile uint16_t Adc_Buf_B[ADC_BUF_LEN];
-static volatile uint16_t Adc_Buf_C[ADC_BUF_LEN];
-static volatile uint16_t Adc_Buf_Vs[2];//索引0是热敏电阻温度，索引1是母线电压；本代码不处理温度，忽略索引0即可
-
-void Foc_Vari_Reset(void){
-
-    Zero_Cplt = 0;
-    OL_Cplt = 0;
-    Ex_Cnt = 0;
-
-    OL_Speed = 0.0f;
-    OL_Angle_q = 0.0f;
-
-    Speed =0.0f;       Omega_E = 0.0f;
-    Angle_q = 0.0f;    sin_Angle_q = 0.0f;    cos_Angle_q = 0.0f;
-
-    Ref_Speed = 0.0f;
-    Ref_Ramp = 0.0f;
-    Ref_Iq = 0.0f;
-
-    Lbg.Lbg_w0 = Lbg_w0_Default;
-    Lbg_Obs_Reset(&Lbg);
-    Pll_Reset(&Pll_Lbg);
-
-    Foc_Iab.I_Alpha=0.0f;
-    Foc_Iab.I_Beta=0.0f;
-
-    Foc_Iabc.I_A=0.0f;
-    Foc_Iabc.I_B=0.0f;
-    Foc_Iabc.I_C=0.0f;
-
-    Foc_Idq.I_D=0.0f;
-    Foc_Idq.I_Q=0.0f;
-
-    Foc_Uab.U_Alpha=0.0f;
-    Foc_Uab.U_Beta=0.0f;
-
-    Foc_Udq.U_D=0.0f;
-    Foc_Udq.U_Q=0.0f;
-
-    Foc_Eab.E_Alpha=0.0f;
-    Foc_Eab.E_Beta=0.0f;
-
-    PID_Reset(&Id_Pid);
-    PID_Reset(&Iq_Pid);
-    PID_Reset(&Speed_Pid);
+    PID_Init(&FOC_PID_Speed, 0.1f, 0.8f, 0.0f, FOC_Controller.Ex_dt, 35.0f, -35.0f);
 
 }
 
-void MOTOR_Init(void)
+void MC_Init(void)
 {
 
-        if (HAL_ADCEx_Calibration_Start(&hadc1, ADC_SINGLE_ENDED) != HAL_OK)
-    {
-        Error_Handler();
-    }
+    DRV_Init();
 
-        if (HAL_ADCEx_Calibration_Start(&hadc2, ADC_SINGLE_ENDED) != HAL_OK)
-    {
-        Error_Handler();
-    }
+    MC_Basic_Init();
 
-        if (HAL_ADCEx_Calibration_Start(&hadc3, ADC_SINGLE_ENDED) != HAL_OK)
-    {
-        Error_Handler();
-    }
+    FOC_Para_Calculation();
 
-        if (HAL_ADCEx_Calibration_Start(&hadc4, ADC_SINGLE_ENDED) != HAL_OK)
-    {
-        Error_Handler();
-    }
+    FOC_Vari_Reset();
 
-    PWM_Count_Start();//先打开计数，如果不开的话ADC没法触发（对于STM32G4的HRTIM是这样的）
-    //打开的话中断也会同时触发，由于我们还未初始化完成，这里使用Init_Cplt这个变量先屏蔽中断内容
+    MC_State.User_enable = false;   FOC_CL.Speed_ref = 0.0f;
 
-    ADC_Set_Sample_Point(ADC_Sample_Point_Max);
-    HAL_ADC_Start_DMA(&hadc4, (uint32_t *)Adc_Buf_Vs, 2);//先把母线电压采集打开，下面初始化代码中如果发现母线欠压就不会继续运行
-
-    HAL_Delay(20U);
-
-    DRV_Init(DRV_MODE_PWM6);
-    DRV_Set_Idrivep(DRV_IDRIVEP_60MA);//栅极驱动电流，在mos不振铃的前提下大驱动电流能够缩短死区时间
-
-    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)Adc_Buf_B, ADC_BUF_LEN);
-    HAL_ADC_Start_DMA(&hadc2, (uint32_t *)Adc_Buf_A, ADC_BUF_LEN);
-    HAL_ADC_Start_DMA(&hadc3, (uint32_t *)Adc_Buf_C, ADC_BUF_LEN);
-
-    Foc_PID_Init();//注意，这里面绝大多数参数会自己运算，除了速度环，因此建议自己调试速度环
-    Init_Cplt = 1;
-}
-
-void Foc_PID_Init(void){
-
-    //内环PI参数自适应，零极点对消
-    const float IN_LOOP_Td     = 1.5f*1.0f/IN_LOOP_FRE;//延迟等于1.5个控制周期
-
-    const float Current_Loop_OmegaBW = M_TWOPI_F * PWM_FRE / 25.0f;
-
-    const float OmegaBW_mlp_Td = Current_Loop_OmegaBW*IN_LOOP_Td;
-
-    float sin_OmegaBW_mlp_Td,cos_OmegaBW_mlp_Td;
-
-    Cordic_Sin_Cos(OmegaBW_mlp_Td, &sin_OmegaBW_mlp_Td, &cos_OmegaBW_mlp_Td);
-
-    const float IN_LOOP_OmegaC = sqrtf(((Current_Loop_OmegaBW - sin_OmegaBW_mlp_Td)*(Current_Loop_OmegaBW - sin_OmegaBW_mlp_Td))
-    /(2.0f-cos_OmegaBW_mlp_Td*cos_OmegaBW_mlp_Td));
-
-    //以下PI可以根据对消条件和带宽计算得到
-    const float IN_LOOP_kp     = PHASE_L*IN_LOOP_OmegaC;
-    const float IN_LOOP_ki     = PHASE_R*IN_LOOP_OmegaC;
-    const float IN_LOOP_dt     = 1.0f/IN_LOOP_FRE;
- 
-    Lbg.Lbg_w0 = Lbg_w0_Default;
-
-    const float PLL_OMEGAn = Lbg_w0_Default / 5.0f;
-    Pll_Lbg.Pll_Ki = PLL_OMEGAn*PLL_OMEGAn;//Ki = ωn²
-    Pll_Lbg.Pll_Kp = 2.0f*PLL_OMEGAn*0.95f;//Kp = 2ζωn，ζ=0.95
-
-    V_max = (Get_Vbus()*sqrtf(3)/2.0f) * (1.0f - DEAD_RATIO - BLANK_RATIO - 2*ADC_SAMPLE_RATIO);//假设死区时间和消隐时间都是0，而我们把采样点放到0矢量中点
-    //也就是说零矢量至少要足够支撑2倍采样时间
-    PID_Init(&Iq_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, V_max, -V_max);
-    PID_Init(&Id_Pid, IN_LOOP_kp, IN_LOOP_ki, 0.0f, IN_LOOP_dt, V_max, -V_max);
-
-    //注意，目前版本速度环参数需要自己调，下面给出一种调试方法
-    /*
-    首先调kp；ki，kd设置为0；从小往大调，直至Iq达到能用的范围。当然也可以直接算一下，比如速度相差10rps，期望拿到0.5A电流，可以直接计算出kp
-    ki也是从小往大调，直至看到出现积分效果，也就是误差逐渐缩小。
-    注意，以上只是粗调，目的是先拿到一个基本可用的控制器，性能暂时无所谓
-    然后上位机发送参考速度进行扫频，通过分析闭环系统在跟踪不同频率参考信号下的响应即可反推出系统开环传递函数
-    得到开环传递函数以后可以进行仿真或者采用简单的零极点对消即可拿到速度环精确的kp，ki参数
-    */
-    PID_Init(&Speed_Pid, 0.2f, 0.5f, 0.0f, 1.0f / EX_LOOP_FRE, 15.0f, -15.0f);
-
-    Lbg_Obs_Reset(&Lbg);
-    Pll_Reset(&Pll_Lbg);
-}
-
-void MOTOR_Start_Task(void){
-
-    if (Init_Cplt && Foc_EN && !Zero_Cplt) {
-        PWM_Start_ALL();        /* 开 6 路输出 */
-        PWM_Count_Start();      /* 启动计数器 + MREP 中断（否则 ISR 不跑、PWM 也不出波）*/
-        OL_Init();              /* 200ms 对齐，此时 PWM 已在输出 */
-        Zero_Cplt = 1;          /* 对齐完成后 ISR 才开始跑 Foc() */
-    }
+    MC_State.Init_cplt = true;
 
 }
 
-/********************************中断**********************************/
-
-void HAL_HRTIM_RepetitionEventCallback(HRTIM_HandleTypeDef *hhrtim, uint32_t timer_idx)
+void MC_Set_Speed(float speed)
 {
-    if (timer_idx == HRTIM_TIMERINDEX_MASTER)
+    FOC_CL.Speed_ref = speed;
+}
+
+void MC_Get_Debug(float *vf_speed, float *cl_speed, uint8_t *open_loop)
+{
+    *vf_speed  = FOC_VF.Speed;
+    *cl_speed  = FOC_CL.Speed;
+    *open_loop = (uint8_t)MC_State.Open_loop_cplt;
+}
+
+void MC_Main_Callback(void)
+{
+
+    FOC_StateMachine();
+
+}
+
+static void FOC_StateMachine(void)
+{
+
+    if(FOC_CL.Speed_ref == 0)
     {
-        JF_Push(Foc_Iabc.I_A, Foc_Iabc.I_B, Foc_Iabc.I_C,
-        Speed, Foc_Udq.U_D, Foc_Udq.U_Q);//JustFloat 遥测：Ia/Ib/Ic/Speed/Id/Iq，经 USB CDC 上传
-        if(Init_Cplt){
+        MC_State.User_enable = 0;
+    }
+    else
+    {
+        MC_State.User_enable = 1;
 
-            if(Foc_EN){
+        if(FOC_CL.Speed_ref  < FOC_CL.Speed_threshood)
+        {
+            FOC_CL.Speed_ref = FOC_CL.Speed_threshood;
+        }
+    }
 
-                if(Zero_Cplt){
-                    Foc();
-                }
-
+    if(MC_State.Init_cplt == true)
+    {
+        if(MC_State.User_enable == true)
+        {
+            if(MC_State.Find_zero_cplt == true)
+            {
+                FOC_Run();
             }
-            else{
-            
-            PWM_Stop_ALL();
-            Foc_Vari_Reset();
+        }
+        else if (Was_Enabled == true)      /* 只在停机的下降沿做一次 */
+        {
+            MC_PWM_Stop();
+            FOC_Vari_Reset();
+            Was_Enabled = false;
+        }
 
-            }
-
+        if (MC_State.User_enable == true)
+        {
+            Was_Enabled = true;
         }
     }
 }
 
-/***********************************下面是故障和刹车处理，如果没有或者不需要，直接删掉即可*************************************/
-void HAL_GPIO_EXTI_Callback(uint16_t gpio_pin)
+static void FOC_Run(void)
 {
-    if (gpio_pin == DRV_FAULT_PIN)//故障中断：置故障标志并停机
-    {
-        DRV_Fault_Flag = 1U;
-        Foc_EN=0;
-    }
-    if (gpio_pin == BOT_BREAK_Pin)//用户手动刹车按键，如果没有，删掉这部分回调即可
-    {
-        Foc_EN=0;
-    }
-}
 
-/*********************************开环***********************************/
-void OL_Init(void){
+    FOC_Internal_Loop();
 
-    Foc_Uab.U_Beta=-2.0f;//电压矢量固定在270°：对齐后转子d轴在270°，q轴落在A相（0°）
-    Foc_Uab.U_Alpha=0;
-
-    CCR_Typedef CCR=SVPWM(Foc_Uab, Get_Vbus());
-
-    PWM_CCR_ALL(CCR);
-    HAL_Delay(200);
-
-}
-
-void OL_Drv(void)
-{
-    OL_Speed+=OL_ACCE/IN_LOOP_FRE;
-
-    OL_Angle_q+=OL_Speed*M_TWOPI_F*POLE_PAIRS/IN_LOOP_FRE;
-
-    if(OL_Angle_q>M_TWOPI_F)OL_Angle_q-=M_TWOPI_F;//归一化
-    if(OL_Angle_q<0)OL_Angle_q+=M_TWOPI_F;
-
-        Foc_Udq.U_D = 0.0f;
-        Foc_Udq.U_Q = OL_Uq;
-
-    float sin_OL_Angle_q = 0.0f;
-    float cos_OL_Angle_q = 0.0f;
-    Cordic_Sin_Cos(OL_Angle_q, &sin_OL_Angle_q, &cos_OL_Angle_q);
-
-    Foc_Uab=Arc_Park(Foc_Udq, sin_OL_Angle_q, cos_OL_Angle_q);
-
-}
-
-/*********************************闭环***********************************/
-
-void Foc(void){
-
-    Foc_In_Loop();//执行电流环
-
-    if(++Ex_Cnt<IN_EX_DIV)
+    if(++FOC_Controller.Div_cnt < FOC_Controller.In_ex_div)
     {
         return;
     }
-    else{
-        Foc_Ex_Loop();
-        Ex_Cnt=0;
+    else
+    {
+        FOC_External_Loop();
+        FOC_Controller.Div_cnt = 0;
     }
 
 }
 
-void Foc_In_Loop(void)
+void MC_FindZero_Task(void)
 {
 
-    Foc_Iabc.I_A = Get_Ia();
-    Foc_Iabc.I_B = Get_Ib();
-    Foc_Iabc.I_C = Get_Ic();
+    if (MC_State.Init_cplt && MC_State.User_enable && (! MC_State.Find_zero_cplt)) {
 
-    Foc_Iab = Clark(Foc_Iabc);
+        MC_PWM_Start();
 
-    Foc_Eab = Lbg_Obs(&Lbg, Foc_Uab, Foc_Iab);
+        FOC_UAlphaBeta.Alpha  = 0.5f;
+        FOC_UAlphaBeta.Beta   = 0.0f;
 
-    Omega_E = Pll(Foc_Eab, &Pll_Lbg, sin_Angle_q, cos_Angle_q);    Speed = Omega_E/(M_TWOPI_F*POLE_PAIRS);
+        Duty_Typedef duty = SVPWM(FOC_UAlphaBeta, MC_Get_Vbus());
 
-    Angle_q = Pll_Lbg.Angle_q_Hat;
+        MC_Set_CMP(duty);
+        MC_Delay(300);
 
-    Cordic_Sin_Cos(Angle_q, &sin_Angle_q, &cos_Angle_q);
+        MC_State.Find_zero_cplt = 1;
+    }
 
-    Lbg_Para_Update();      /* 每拍更新观测器带宽与 PLL 增益：开环期间也跟随转速，避免切闭环时参数突变 */
+}
 
-    Foc_Idq = Park(Foc_Iab, sin_Angle_q, cos_Angle_q);   /* 开环期间也算，切换时 Iq 才是最新值 */
+static void FOC_VF_Drv(void)
+{
+    FOC_VF.Speed += FOC_VF.Acceleration *FOC_Controller.In_dt;
 
-    if(OL_Cplt)
+    FOC_VF.Angle_q += FOC_VF.Speed * M_TWOPI_F * FOC_Motor.Pole_Pairs * FOC_Controller.In_dt;
+
+    if(FOC_VF.Angle_q > M_TWOPI_F)  FOC_VF.Angle_q -= M_TWOPI_F;
+    if(FOC_VF.Angle_q < 0)  FOC_VF.Angle_q += M_TWOPI_F;
+
+    FOC_Udq.D = 0.0f;
+
+    FOC_Udq.Q = 0.5f + FOC_VF.VF_rate * FOC_VF.Speed;
+
+    float sin_Angle_q;
+    float cos_Angle_q;
+    MC_Cordic_Sin_Cos(FOC_VF.Angle_q, &sin_Angle_q, &cos_Angle_q);
+
+    FOC_UAlphaBeta = Arc_Park(FOC_Udq, sin_Angle_q, cos_Angle_q);
+
+}
+
+static void FOC_Internal_Loop(void)
+{
+
+    MC_Get_Current(&FOC_IABC.A, &FOC_IABC.B, &FOC_IABC.C);
+
+    FOC_IAlphaBeta = Clark(FOC_IABC);
+
+    LBG(&FOC_LBG, FOC_UAlphaBeta, FOC_IAlphaBeta);
+
+    PLL(FOC_LBG.E, &FOC_PLL, FOC_CL.Sin_Angle_q, FOC_CL.Cos_Angle_q);
+
+    FOC_CL.Angle_q = FOC_PLL.Angle_q_hat;   FOC_CL.Speed = FOC_PLL.Omega / (M_TWOPI_F*FOC_Motor.Pole_Pairs);
+
+    MC_Cordic_Sin_Cos(FOC_CL.Angle_q, &FOC_CL.Sin_Angle_q, &FOC_CL.Cos_Angle_q);
+
+    FOC_Idq = Park(FOC_IAlphaBeta, FOC_CL.Sin_Angle_q, FOC_CL.Cos_Angle_q);
+
+    if(MC_State.Open_loop_cplt == true)
     {
-        Foc_Udq.U_D = PID_Update(&Id_Pid, Id_Ref, Foc_Idq.I_D);
-        Foc_Udq.U_Q = PID_Update(&Iq_Pid, Ref_Iq, Foc_Idq.I_Q);
+        FOC_Udq.D = PID(&FOC_PID_Id, FOC_CL.Id_ref, FOC_Idq.D);
+        FOC_Udq.Q = PID(&FOC_PID_Iq, FOC_CL.Iq_ref, FOC_Idq.Q);
 
-        const float V_abs = sqrtf(Foc_Udq.U_D * Foc_Udq.U_D + Foc_Udq.U_Q * Foc_Udq.U_Q);
+        const float V_max = (sqrtf(3.0f) / 3.0f) * MC_Get_Vbus() * FOC_Controller.Avaiable_ratio;
+        const float V_abs = sqrtf(FOC_Udq.D * FOC_Udq.D + FOC_Udq.Q * FOC_Udq.Q);
 
         if(V_abs > V_max){
 
-            Foc_Udq.U_D *=V_max/V_abs;
-            Foc_Udq.U_Q *=V_max/V_abs;
+            FOC_Udq.D *= V_max / V_abs;
+            FOC_Udq.Q *= V_max / V_abs;
 
         }
 
-        float Angle_q_Cps = Angle_q + Omega_E*1.5f/IN_LOOP_FRE;
-        float sin_Angle_q_Cps =0.0f;
-        float cos_Angle_q_Cps =0.0f;
+        float Angle_q_Cps = FOC_CL.Angle_q + FOC_PLL.Omega * 1.5f * FOC_Controller.In_dt;
+        float sin_Angle_q_Cps;
+        float cos_Angle_q_Cps;
 
-        if(Angle_q_Cps>M_TWOPI_F)Angle_q_Cps-=M_TWOPI_F;//归一化
-        if(Angle_q_Cps<0)Angle_q_Cps+=M_TWOPI_F;
+        if(Angle_q_Cps > M_TWOPI_F) Angle_q_Cps -= M_TWOPI_F;
+        if(Angle_q_Cps < 0.0f) Angle_q_Cps += M_TWOPI_F;
 
-        Cordic_Sin_Cos(Angle_q_Cps, &sin_Angle_q_Cps, &cos_Angle_q_Cps);
+        MC_Cordic_Sin_Cos(Angle_q_Cps, &sin_Angle_q_Cps, &cos_Angle_q_Cps);
 
-        Foc_Uab=Arc_Park(Foc_Udq, sin_Angle_q_Cps, cos_Angle_q_Cps);
+        FOC_UAlphaBeta = Arc_Park(FOC_Udq, sin_Angle_q_Cps, cos_Angle_q_Cps);
     }
-    else{
-        OL_Drv();
+    else
+    {
+        FOC_VF_Drv();
 
-        if(Speed>=CL_TH)//PLL 给出的速度超过阈值，切到闭环
+        if(FOC_CL.Speed>=FOC_CL.Speed_threshood)
         {
-            OL_Cplt = 1;
-            Ref_Ramp = Speed;
-            Ref_Iq = Foc_Idq.I_Q;
-            Speed_Pid.Inte = Speed * Speed_Pid.Kp /Speed_Pid.Ki;
+            MC_State.Open_loop_cplt = true;
+            FOC_CL.Speed_ramp_ref = FOC_CL.Speed;
+            FOC_CL.Iq_ref = FOC_Idq.Q;
+            FOC_PID_Speed.Inte = FOC_Idq.Q / FOC_PID_Speed.Ki;
         }
-
     }
-    CCR_Typedef CCR=SVPWM(Foc_Uab, Get_Vbus());
+    Duty_Typedef duty = SVPWM(FOC_UAlphaBeta, MC_Get_Vbus());
 
-    //Foc_Uab=Arc_Park(Foc_Udq, sin_Angle_q, cos_Angle_q);
+    MC_Set_CMP(duty);
 
-    uint16_t m1 = (CCR.CCR_A > CCR.CCR_B) ? CCR.CCR_A : CCR.CCR_B;
-    uint16_t CCR_Max = (m1 > CCR.CCR_C) ? m1 : CCR.CCR_C;
-    uint32_t ADC_Sample_Point = (uint32_t) (CCR_Max + PWM_ARR) / 2;//取最大占空比对应下管导通窗口的中点
+    float max1 = (duty.A > duty.B) ? duty.A : duty.B;
+    float max = (max1 > duty.C) ? max1 : duty.C;
+    float ADC_Sample_Point = 0.5f * (max + 1.0f);
+
+    MC_Set_Sample_Point(ADC_Sample_Point);
     
-    ADC_Set_Sample_Point((uint16_t) ADC_Sample_Point);
-    
-    PWM_CCR_ALL(CCR);
+    FOC_LBG.BW = 10.0f * FOC_PLL.Omega;
+    if(FOC_LBG.BW < 1000.0f)  FOC_LBG.BW=1000.0f;
+    if(FOC_LBG.BW > 80000.0f) FOC_LBG.BW=80000.0f;
 
 }
 
-void Foc_Ex_Loop(void)
+static void FOC_External_Loop(void)
 {
-    if(OL_Cplt){
+    if(MC_State.Open_loop_cplt == true){
 
-        if (Ref_Ramp < Ref_Speed)      Ref_Ramp = fminf(Ref_Ramp + Speed_Step, Ref_Speed);
-        else if (Ref_Ramp > Ref_Speed) Ref_Ramp = fmaxf(Ref_Ramp - Speed_Step, Ref_Speed);
+        const float Speed_step = FOC_CL.Acceleration * FOC_Controller.Ex_dt;
 
-        Ref_Iq = PID_Update(&Speed_Pid, Ref_Ramp, Speed);
+        if (FOC_CL.Speed_ramp_ref < FOC_CL.Speed_ref)      FOC_CL.Speed_ramp_ref = fminf(FOC_CL.Speed_ramp_ref + Speed_step, FOC_CL.Speed_ref);
+        else if (FOC_CL.Speed_ramp_ref > FOC_CL.Speed_ref) FOC_CL.Speed_ramp_ref = fmaxf(FOC_CL.Speed_ramp_ref - Speed_step, FOC_CL.Speed_ref);
+
+        FOC_CL.Iq_ref = PID(&FOC_PID_Speed, FOC_CL.Speed_ramp_ref, FOC_CL.Speed);
 
     }
 }
 
-/*****************参数自适应*******************/
-void Lbg_Para_Update(void){
-
-    Lbg.Lbg_w0 = 10.0f*Omega_E;
-    if(Lbg.Lbg_w0<1000.0f)Lbg.Lbg_w0=1000.0f;
-    if(Lbg.Lbg_w0>80000.0f)Lbg.Lbg_w0=80000.0f;
-
-}
-
-/****************************************以下为底层代码，对于不同的硬件，需要自己重写以下函数的内容****************************************/
-
-float Get_Vbus(void)
-{
-    return ADC_VREF * VBUS_DIV * (float)ADC_Get_Vbus() / ADC_FULL;
-}
-
-float Get_Ia(void)
-{
-    const int16_t adc_a = (int16_t)ADC_Get_Ia();
-    const int16_t adc_b = (int16_t)ADC_Get_Ib();
-    const int16_t adc_c = (int16_t)ADC_Get_Ic();
-
-    return -(((2.0f * adc_a - adc_b - adc_c) / 3.0f) * ADC_VREF
-             / (ADC_FULL * SAMPLE_RES * AMP_GAIN) * GAIN_IA
-             - OFFSET_IA);
-}
-
-float Get_Ib(void)
-{
-    const int16_t adc_a = (int16_t)ADC_Get_Ia();
-    const int16_t adc_b = (int16_t)ADC_Get_Ib();
-    const int16_t adc_c = (int16_t)ADC_Get_Ic();
-
-    return -(((2.0f * adc_b - adc_a - adc_c) / 3.0f) * ADC_VREF
-             / (ADC_FULL * SAMPLE_RES * AMP_GAIN) * GAIN_IB
-             - OFFSET_IB);
-}
-
-float Get_Ic(void)
-{
-    const int16_t adc_a = (int16_t)ADC_Get_Ia();
-    const int16_t adc_b = (int16_t)ADC_Get_Ib();
-    const int16_t adc_c = (int16_t)ADC_Get_Ic();
-
-    return -(((2.0f * adc_c - adc_a - adc_b) / 3.0f) * ADC_VREF
-             / (ADC_FULL * SAMPLE_RES * AMP_GAIN) * GAIN_IC
-             - OFFSET_IC);
-}
-
-uint16_t ADC_Get_Ia(void)
-{
-    uint16_t sum = 0U;
-
-    for (uint8_t i = 0U; i < ADC_BUF_LEN; i++)
-    {
-        sum += Adc_Buf_A[i];
-    }
-
-    return sum / ADC_BUF_LEN;
-}
-
-uint16_t ADC_Get_Ib(void)
-{
-    uint16_t sum = 0U;
-
-    for (uint8_t i = 0U; i < ADC_BUF_LEN; i++)
-    {
-        sum += Adc_Buf_B[i];
-    }
-
-    return sum / ADC_BUF_LEN;
-}
-
-uint16_t ADC_Get_Ic(void)
-{
-    uint16_t sum = 0U;
-
-    for (uint8_t i = 0U; i < ADC_BUF_LEN; i++)
-    {
-        sum += Adc_Buf_C[i];
-    }
-
-    return sum / ADC_BUF_LEN;
-}
-
-uint16_t ADC_Get_Vbus(void)
-{
-    return Adc_Buf_Vs[1];
-}
-
-uint16_t ADC_Get_Tem(void)
-{
-    return Adc_Buf_Vs[0];
-}
-
-void ADC_Set_Sample_Point(uint16_t samp)
-{
-    if (samp > ADC_Sample_Point_Max)
-    {
-        samp = ADC_Sample_Point_Max;
-    }
-
-    __HAL_HRTIM_SETCOMPARE(&hhrtim1, HRTIM_TIMERINDEX_MASTER, HRTIM_COMPAREUNIT_4, samp);
-
-}
-
-void PWM_Count_Start(void){
-
-    HAL_HRTIM_WaveformCountStart_IT(
-        &hhrtim1,
-        HRTIM_TIMERID_MASTER
-            | HRTIM_TIMERID_TIMER_A
-            | HRTIM_TIMERID_TIMER_E
-            | HRTIM_TIMERID_TIMER_F
-    );
-
-}
-
-void PWM_Start_A(void)
-{
-    HAL_HRTIM_WaveformCountStart(&hhrtim1, HRTIM_TIMERID_TIMER_A);
-    HAL_HRTIM_WaveformOutputStart(&hhrtim1, HRTIM_OUTPUT_TA1 | HRTIM_OUTPUT_TA2);
-}
-
-void PWM_Stop_A(void)
-{
-    HAL_HRTIM_WaveformCountStop(&hhrtim1, HRTIM_TIMERID_TIMER_A);
-    HAL_HRTIM_WaveformOutputStop(&hhrtim1, HRTIM_OUTPUT_TA1 | HRTIM_OUTPUT_TA2);
-}
-
-void PWM_Start_B(void)
-{
-    HAL_HRTIM_WaveformCountStart(&hhrtim1, HRTIM_TIMERID_TIMER_E);
-    HAL_HRTIM_WaveformOutputStart(&hhrtim1, HRTIM_OUTPUT_TE1 | HRTIM_OUTPUT_TE2);
-}
-
-void PWM_Stop_B(void)
-{
-    HAL_HRTIM_WaveformCountStop(&hhrtim1, HRTIM_TIMERID_TIMER_E);
-    HAL_HRTIM_WaveformOutputStop(&hhrtim1, HRTIM_OUTPUT_TE1 | HRTIM_OUTPUT_TE2);
-}
-
-void PWM_Start_C(void)
-{
-    HAL_HRTIM_WaveformCountStart(&hhrtim1, HRTIM_TIMERID_TIMER_F);
-    HAL_HRTIM_WaveformOutputStart(&hhrtim1, HRTIM_OUTPUT_TF1 | HRTIM_OUTPUT_TF2);
-}
-
-void PWM_Stop_C(void)
-{
-    HAL_HRTIM_WaveformCountStop(&hhrtim1, HRTIM_TIMERID_TIMER_F);
-    HAL_HRTIM_WaveformOutputStop(&hhrtim1, HRTIM_OUTPUT_TF1 | HRTIM_OUTPUT_TF2);
-}
-
-void PWM_CCR_A(uint16_t comp)
-{
-    if (comp > PWM_ARR)
-    {
-        comp = PWM_ARR;
-    }
-
-    if (comp < PWM_CCR_MIN)
-    {
-        comp = PWM_CCR_MIN;
-    }
-    __HAL_HRTIM_SETCOMPARE(&hhrtim1, HRTIM_TIMERINDEX_MASTER, HRTIM_COMPAREUNIT_1, comp);
-}
-
-void PWM_CCR_B(uint16_t comp)
-{
-    if (comp > PWM_ARR)
-    {
-        comp = PWM_ARR;
-    }
-
-    if (comp < PWM_CCR_MIN)
-    {
-        comp = PWM_CCR_MIN;
-    }
-    __HAL_HRTIM_SETCOMPARE(&hhrtim1, HRTIM_TIMERINDEX_MASTER, HRTIM_COMPAREUNIT_2, comp);
-}
-
-void PWM_CCR_C(uint16_t comp)
-{
-    if (comp > PWM_ARR)
-    {
-        comp = PWM_ARR;
-    }
-
-    if (comp < PWM_CCR_MIN)
-    {
-        comp = PWM_CCR_MIN;
-    }
-    __HAL_HRTIM_SETCOMPARE(&hhrtim1, HRTIM_TIMERINDEX_MASTER, HRTIM_COMPAREUNIT_3, comp);
-}
-
-void PWM_CCR_ALL(CCR_Typedef CCR)
+static void FOC_StateMachine_Reset(void)
 {
 
-    PWM_CCR_A(CCR.CCR_A);
-    PWM_CCR_B(CCR.CCR_B);
-    PWM_CCR_C(CCR.CCR_C);
-    
+    MC_State.Find_zero_cplt = false;
+    MC_State.Open_loop_cplt = false;
+
 }
 
-void PWM_Start_ALL(void)
-{
-    HAL_HRTIM_WaveformOutputStart(
-        &hhrtim1,
-        HRTIM_OUTPUT_TA1
-            | HRTIM_OUTPUT_TA2
-            | HRTIM_OUTPUT_TE1
-            | HRTIM_OUTPUT_TE2
-            | HRTIM_OUTPUT_TF1
-            | HRTIM_OUTPUT_TF2
-    );
-}
-
-void PWM_Stop_ALL(void)
+static void FOC_VF_Reset(void)
 {
 
-    const CCR_Typedef CCR_Stop = {0};
-    PWM_CCR_ALL(CCR_Stop);
-
-    HAL_HRTIM_WaveformOutputStop(
-        &hhrtim1,
-        HRTIM_OUTPUT_TA1
-            | HRTIM_OUTPUT_TA2
-            | HRTIM_OUTPUT_TE1
-            | HRTIM_OUTPUT_TE2
-            | HRTIM_OUTPUT_TF1
-            | HRTIM_OUTPUT_TF2
-    );
-
-    HAL_HRTIM_WaveformCountStop(
-        &hhrtim1,
-        HRTIM_TIMERID_MASTER
-            | HRTIM_TIMERID_TIMER_A
-            | HRTIM_TIMERID_TIMER_E
-            | HRTIM_TIMERID_TIMER_F
-    );
+    FOC_VF.Speed   = 0.0f;
+    FOC_VF.Angle_q = 0.0f;
 
 }
 
-/*****************************以下为 USB CDC 命令接收，如果不需要或改用其他信道，删除或自行重写这部分*****************************/
-static char     Usb_Line[24];
-static uint8_t  Usb_Len = 0U;
-static uint32_t Usb_Tick = 0U;
-
-static void FOC_Usb_Parse(void)
+static void FOC_CL_Reset(void)
 {
-    char *end;
 
-    Usb_Line[Usb_Len] = 0;
-
-    /* 示波器测试：USB 发 "t<百分比>"（如 t2、t10、t0）。
-       A、B 相上管按给定占空比输出，C 相占空比给 0（会被 PWM_CCR_MIN 钳到最小）。
-       Init_Cplt=0 后控制中断不再改占空比，只能复位或重烧退出该模式。 */
-    if (Usb_Line[0] == 't' || Usb_Line[0] == 'T')
-    {
-        const float d_pct = strtof(&Usb_Line[1], &end);
-        CCR_Typedef cr;
-        const uint32_t ccr = (uint32_t)((float)PWM_ARR * (d_pct / 100.0f));
-        Init_Cplt = 0;                  /* ISR does nothing now */
-        Foc_EN    = 0;
-        PWM_Start_ALL();
-        PWM_Count_Start();
-        cr.CCR_A = (uint16_t)ccr;
-        cr.CCR_B = (uint16_t)ccr;
-        cr.CCR_C = 0;
-        PWM_CCR_ALL(cr);
-        return;
-    }
-    Ref_Speed = strtof(Usb_Line, &end);//第一个数是速度给定（rps）
-    if (*end == ',' || *end == ';' || *end == ' ') { Id_Ref = strtof(end + 1, &end); }//第二个数是 Id 给定
-
-    if(Ref_Speed==0){
-        Foc_EN = 0;//0 表示停机，中断里会关PWM并清空FOC状态
-    }
-    else{
-        Foc_EN = 1;
-        if(Ref_Speed<CL_TH){
-            Ref_Speed = CL_TH;
-        }
-    }
+    FOC_CL.Angle_q = 0.0f;
+    FOC_CL.Sin_Angle_q = 0.0f;
+    FOC_CL.Cos_Angle_q = 0.0f;
+    FOC_CL.Speed = 0.0f;
+    FOC_CL.Speed_ramp_ref = 0.0f;
+    FOC_CL.Id_ref = 0.0f;
+    FOC_CL.Iq_ref = 0.0f;
 
 }
 
-void FOC_Usb_Receive(uint8_t *buf, uint32_t len)
+static void FOC_Vari_Reset(void)
 {
-    uint32_t i;
 
-    Usb_Tick = HAL_GetTick();
+    ABC_Reset(&FOC_IABC);
+    AlphaBeta_Reset(&FOC_IAlphaBeta);
+    AlphaBeta_Reset(&FOC_UAlphaBeta);
+    DQ_Reset(&FOC_Idq);
+    DQ_Reset(&FOC_Udq);
+    LBG_Reset(&FOC_LBG);
+    PLL_Reset(&FOC_PLL);
+    FOC_StateMachine_Reset();
+    FOC_VF_Reset();
+    FOC_CL_Reset();
+    PID_Reset(&FOC_PID_Id);
+    PID_Reset(&FOC_PID_Iq);
+    PID_Reset(&FOC_PID_Speed);
 
-    for (i = 0U; i < len; i++)
-    {
-        const char ch = (char)buf[i];
-
-        if ((ch == '\r') || (ch == '\n'))
-        {
-            if (Usb_Len != 0U)
-            {
-                FOC_Usb_Parse();
-            }
-
-            Usb_Len = 0U;
-        }
-        else if (Usb_Len < (sizeof(Usb_Line) - 1U))
-        {
-            Usb_Line[Usb_Len++] = ch;
-        }
-    }
 }
-
-void FOC_Usb_Task(void)
-{
-    if ((Usb_Len != 0U) && ((HAL_GetTick() - Usb_Tick) >= 400U))
-    {
-        FOC_Usb_Parse();
-        Usb_Len = 0U;
-    }
-}
-

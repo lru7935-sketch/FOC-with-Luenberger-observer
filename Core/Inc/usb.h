@@ -10,6 +10,14 @@
 /*====================================================functions=======================================================*/
 void USB_Printf_Flush(uint64_t nop);
 
+/*==================== 接收：上位机命令（与具体工程无关，可整段复用）====================*/
+/* 每解析出一个数值就回调一次；工程里注册成自己的设置函数，例如 USB_Rx_Init(MC_Set_Speed) */
+typedef void (*USB_Rx_Callback_t)(float value);
+
+void USB_Rx_Init(USB_Rx_Callback_t callback);
+void USB_Rx_Handle(uint8_t *buf, uint32_t len);   /* 在 CDC_Receive_FS 里调用（中断里只做缓存） */
+void USB_Rx_Task(void);                           /* 主循环调用：解析并回调 */
+
 /*====================================================extern=======================================================*/
 
 #endif
