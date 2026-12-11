@@ -97,7 +97,7 @@
 /*           DEADT=001b (bit5:3，200ns)、                                   */
 /*           DEADT_MODE=0 (bit2，按 INHx/INLx 边沿插死区，比 HRTIM 死区小)、*/
 /*           DEADT_MODE_6X=01b (bit1:0，保护使能但不报故障)                 */
-#define DRV_CFG_GD_CTRL1        0x0305U
+#define DRV_CFG_GD_CTRL1        0x0304U   /* DEADT=70ns, 监测栅极, 死区违例=故障+报nFAULT */
 
 /* GD_CTRL4: IDRVP_CFG=1 (bit9)，IDRVP 由 GD_CTRL6 决定，IDRV_RATIO 无效    */
 #define DRV_CFG_GD_CTRL4        0x0200U
@@ -114,7 +114,7 @@
 
 /* MON_CTRL3: SNS_OCP_MODE=01b（故障模式：关断驱动 + 拉低 nFAULT）、           */
 /*            SNS_OCP_LVL=001b（75 mV）、SNS_OCP_DEG=10b（6 µs）              */
-#define DRV_CFG_MON_CTRL3       0x004AU
+#define DRV_CFG_MON_CTRL3       0x005BU   /* SNS_OCP: 故障模式 + 125mV(62.5A) + 10us 消隐 */
 
 /*============================================================================*/
 /*                                  对外 API                                  */

@@ -38,6 +38,11 @@
 #include "mc_basic.h"
 #include "usb.h"
 #include "jf.h"
+#include "drv8334.h"
+
+extern Motor_Typedef FOC_Motor;
+extern volatile float PARA_R_raw, PARA_L_raw;
+#include <stdio.h>
 
 /* USER CODE END Includes */
 
@@ -132,6 +137,10 @@ int main(void)
 
   /* USER CODE END 2 */
 
+  /* PARAM 打印状态（发指令前暂停 JF，否则二进制流会把文本冲掉） */
+  static uint8_t  P_Done = 0U;
+  static uint32_t P_Ms   = 0U;
+
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
@@ -140,16 +149,77 @@ int main(void)
   MC_FindZero_Task();
   USB_Rx_Task();
 
-  float ia,ib,ic;
-  MC_Get_Current(&ia, &ib, &ic);
-  float vbus = MC_Get_Vbus();
+  /* ---- 参数辨识结果：发指令前一直每秒打一次；raw = 未校验的原始值 ---- */
+  if (P_Done == 0U)
+  {
+    float vf_s0, cl_s0; uint8_t ol0;
+    MC_Get_Debug(&vf_s0, &cl_s0, &ol0);
 
-  float vf_speed, cl_speed; uint8_t open_loop;
-  MC_Get_Debug(&vf_speed, &cl_speed, &open_loop);
-  /* ch4 = 开环给定速度(rps，闭环后停止变化)，ch5 = PLL 估计速度(rps) */
-  JF_Push(ia, ib, ic, vbus, vf_speed, cl_speed);
-  (void)open_loop;
-  JF_Task();
+    if ((vf_s0 > 0.5f) || (cl_s0 > 0.5f))
+    {
+      P_Done = 1U;                         /* 已经开始跑，停止打印、恢复波形 */
+    }
+    else if ((HAL_GetTick() - P_Ms) >= 1000U)
+    {
+      /* (x > lo && x < hi) 对 NaN 恒为假 → 输出 -1 */
+      const int rr = (PARA_R_raw > 0.0f && PARA_R_raw < 1.0e4f) ? (int)(PARA_R_raw * 1000.0f) : -1;
+      const int rl = (PARA_L_raw > 0.0f && PARA_L_raw < 1.0e0f) ? (int)(PARA_L_raw * 1.0e9f)  : -1;
+      const int ur = (FOC_Motor.R  > 0.0f && FOC_Motor.R  < 1.0e4f) ? (int)(FOC_Motor.R  * 1000.0f) : -1;
+      const int ul = (FOC_Motor.Ld > 0.0f && FOC_Motor.Ld < 1.0e0f) ? (int)(FOC_Motor.Ld * 1.0e9f)  : -1;
+
+      P_Ms = HAL_GetTick();
+
+      printf("PARAM raw R=%dmohm L=%dnH | used R=%d L=%d\r\n", rr, rl, ur, ul);
+      USB_Printf_Flush(0);
+    }
+  }
+
+  /* ================= 故障监控 =================
+     nFAULT 一拉低：停掉 JustFloat 遥测（否则二进制帧会把故障文本冲掉），
+     只输出故障码，并且每秒重发一次，防止错过。                        */
+  static bool     Fault_Hold = false;
+  static uint32_t Fault_Ms   = 0U;
+
+  if (DRV_IsFaultPin())
+  {
+    if (!Fault_Hold)
+    {
+      Fault_Hold = true;
+      Fault_Ms   = 0U;                  /* 0 → 立即打印 */
+    }
+
+    if ((HAL_GetTick() - Fault_Ms) >= 100U)   /* 10 Hz，跳闸后的状态变化也能看到 */
+    {
+      uint16_t st1 = 0U, st2 = 0U, st3 = 0U;
+
+      Fault_Ms = HAL_GetTick();
+
+      (void)DRV_ReadReg(0x00U, &st1);   /* IC_STAT1: OV/VDS/VGS/SNS_OCP/WARN/FAULT */
+      (void)DRV_ReadReg(0x01U, &st2);   /* IC_STAT2: SNS_OCP_A/B/C, VDS_xx        */
+      (void)DRV_ReadReg(0x02U, &st3);   /* IC_STAT3: VGS_xx                      */
+
+      printf("FAULT st1=%04X st2=%04X st3=%04X\n", st1, st2, st3);
+      USB_Printf_Flush(0);
+    }
+  }
+  else
+  {
+    Fault_Hold = false;                 /* 故障释放后恢复遥测 */
+  }
+
+  if ((!Fault_Hold) && (P_Done != 0U))   /* 故障中 / 参数打印中都不发波形 */
+  {
+    float ia,ib,ic;
+    MC_Get_Current(&ia, &ib, &ic);
+    float vbus = MC_Get_Vbus();
+
+    float vf_speed, cl_speed; uint8_t open_loop;
+    MC_Get_Debug(&vf_speed, &cl_speed, &open_loop);
+    /* ch4 = 开环给定速度(rps，闭环后停止变化)，ch5 = PLL 估计速度(rps) */
+    JF_Push(ia, ib, ic, vbus, vf_speed, cl_speed);
+    (void)open_loop;
+    JF_Task();
+  }
 
     /* USER CODE END WHILE */
 

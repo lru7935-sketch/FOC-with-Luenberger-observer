@@ -7,16 +7,10 @@
 #include "cordic.h"
 #include "stm32g4xx_hal.h"
 
-#define ADC_BUF_LEN 1
-#define ADC_VREF 3.3f
-#define VBUS_DIV 8.25f
-#define ADC_FULL 4095
-#define SAMPLE_RES 0.002f
-#define AMP_GAIN 20.0f
+#define ADC_BUF_LEN 2      /* 一个控制周期 = 2 个 PWM 周期 → 采两次取平均 */
 
-#define PWM_ARR (32000-1)
-#define PWM_CMP_MAX (32000-1)
-#define PWM_CMP_MIN (50-1)
+extern Controller_Typedef FOC_Controller;
+extern Sampe_Typedef FOC_Sample;
 
 static volatile uint16_t ADC_BUF_A[ADC_BUF_LEN];
 static volatile uint16_t ADC_BUF_B[ADC_BUF_LEN];
@@ -83,14 +77,19 @@ static volatile uint16_t ADC_BUF_Vbus[ADC_BUF_LEN];
 
 static void Set_CMP_A(float cmp)
 {
-    cmp *= PWM_ARR;
-    if (cmp > PWM_CMP_MAX)
+
+    const uint32_t max = FOC_Controller.PWM_cmp_max;
+    const uint32_t min = FOC_Controller.PWM_cmp_min;
+
+    cmp *= max;
+
+    if (cmp > max)
     {
-        cmp = PWM_CMP_MAX;
+        cmp = max;
     }
-    if (cmp < PWM_CMP_MIN)
+    if (cmp < min)
     {
-        cmp = PWM_CMP_MIN;
+        cmp = min;
     }
 
     __HAL_HRTIM_SETCOMPARE(PWM_HANDLE, PWM_CMP_TIMER_MASTER, HRTIM_COMPAREUNIT_1, (uint16_t) cmp);
@@ -99,14 +98,19 @@ static void Set_CMP_A(float cmp)
 
 static void Set_CMP_B(float cmp)
 {
-    cmp *= PWM_ARR;
-    if (cmp > PWM_CMP_MAX)
+
+    const uint32_t max = FOC_Controller.PWM_cmp_max;
+    const uint32_t min = FOC_Controller.PWM_cmp_min;
+
+    cmp *= max;
+
+    if (cmp > max)
     {
-        cmp = PWM_CMP_MAX;
+        cmp = max;
     }
-    if (cmp < PWM_CMP_MIN)
+    if (cmp < min)
     {
-        cmp = PWM_CMP_MIN;
+        cmp = min;
     }
 
     __HAL_HRTIM_SETCOMPARE(PWM_HANDLE, PWM_CMP_TIMER_MASTER, HRTIM_COMPAREUNIT_2, (uint16_t) cmp);
@@ -115,14 +119,19 @@ static void Set_CMP_B(float cmp)
 
 static void Set_CMP_C(float cmp)
 {
-    cmp *= PWM_ARR;
-    if (cmp > PWM_CMP_MAX)
+
+    const uint32_t max = FOC_Controller.PWM_cmp_max;
+    const uint32_t min = FOC_Controller.PWM_cmp_min;
+
+    cmp *= max;
+
+    if (cmp > max)
     {
-        cmp = PWM_CMP_MAX;
+        cmp = max;
     }
-    if (cmp < PWM_CMP_MIN)
+    if (cmp < min)
     {
-        cmp = PWM_CMP_MIN;
+        cmp = min;
     }
 
     __HAL_HRTIM_SETCOMPARE(PWM_HANDLE, PWM_CMP_TIMER_MASTER, HRTIM_COMPAREUNIT_3, (uint16_t) cmp);
@@ -167,7 +176,14 @@ static uint16_t ADC_Get_Ic(void)
 
 static uint16_t ADC_Get_Vbus(void)
 {
-    return ADC_BUF_Vbus[0];
+    uint16_t sum = 0U;
+
+    for (uint8_t i = 0U; i < ADC_BUF_LEN; i++)
+    {
+        sum += ADC_BUF_Vbus[i];
+    }
+
+    return sum / ADC_BUF_LEN;
 }
 
 static void OPAMP_Start(void){
@@ -221,6 +237,48 @@ static void PWM_Output_Stop(void)
 
 }
 
+void MC_PWM_Start_A(void)
+{
+
+    PWM_Output_Start_A;
+
+}
+
+void MC_PWM_Start_B(void)
+{
+
+    PWM_Output_Start_B;
+
+}
+
+void MC_PWM_Start_C(void)
+{
+
+    PWM_Output_Start_C;
+
+}
+
+void MC_PWM_Stop_A(void)
+{
+
+    PWM_Output_Stop_A;
+
+}
+
+void MC_PWM_Stop_B(void)
+{
+
+    PWM_Output_Stop_B;
+
+}
+
+void MC_PWM_Stop_C(void)
+{
+
+    PWM_Output_Stop_C;
+
+}
+
 void MC_PWM_Start(void)
 {
 
@@ -239,7 +297,7 @@ float MC_Get_Vbus(void)
 {
     const uint16_t adc_vbus = ADC_Get_Vbus();
 
-    const float gain = ADC_VREF * VBUS_DIV / ADC_FULL;
+    const float gain = FOC_Sample.V_ref * FOC_Sample.Vbus_div / FOC_Sample.ADC_full;
 
     return adc_vbus * gain;
 }
@@ -250,7 +308,7 @@ void MC_Get_Current(float* Ia, float* Ib, float* Ic)
     const int16_t adc_b = (int16_t)ADC_Get_Ib();
     const int16_t adc_c = (int16_t)ADC_Get_Ic();
 
-    const float gain = ADC_VREF / (ADC_FULL * SAMPLE_RES * AMP_GAIN);
+    const float gain = FOC_Sample.V_ref / (FOC_Sample.ADC_full * FOC_Sample.R_sense * FOC_Sample.Amp_gain);
 
     *Ia = -((2.0f * adc_a - adc_b - adc_c) / 3.0f) * gain;
     *Ib = -((2.0f * adc_b - adc_c - adc_a) / 3.0f) * gain;
@@ -259,14 +317,19 @@ void MC_Get_Current(float* Ia, float* Ib, float* Ic)
 
 void MC_Set_Sample_Point(float cmp)
 {
-    cmp *= PWM_ARR;
-    if (cmp > PWM_CMP_MAX)
+
+    const uint32_t max = FOC_Controller.PWM_cmp_max;
+    const uint32_t min = FOC_Controller.PWM_cmp_min;
+
+    cmp *= max;
+
+    if (cmp > max)
     {
-        cmp = PWM_CMP_MAX;
+        cmp = max;
     }
-    if (cmp < PWM_CMP_MIN)
+    if (cmp < min)
     {
-        cmp = PWM_CMP_MIN;
+        cmp = min;
     }
 
     __HAL_HRTIM_SETCOMPARE(PWM_HANDLE, PWM_CMP_TIMER_MASTER, HRTIM_COMPAREUNIT_4, cmp);
@@ -286,8 +349,6 @@ void MC_Basic_Init(void){
 
     OPAMP_Start();
     ADC_Calibration();
-
-    MC_Set_Sample_Point(0.9f);
 
     ADC_Start();
 

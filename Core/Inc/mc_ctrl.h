@@ -70,18 +70,32 @@ typedef struct {
 
     float PWM_fre;
     float PWM_period;
+    uint32_t PWM_cmp_max;
+    uint32_t PWM_cmp_min;
     float Dead_time;
 
     float Avaiable_ratio;
+
+    float MOS_Rdson;
 
 }Controller_Typedef;
 
 typedef struct {
 
+    float V_ref;
+
+    uint8_t Resolution;
+    uint32_t ADC_full;
+
+    float Acquisition_cycle;
+
+    float R_sense;
+    float Amp_gain;
+
+    float Vbus_div;
+
     float ADC_fre;
     float Blank_time;
-    float Acquisition_cycle;
-    float Conversion_cycle;
 
 }Sampe_Typedef;
 
