@@ -1,13 +1,17 @@
 #ifndef MC_CTRL_H
 #define MC_CTRL_H
 
+#include "mc_math.h"
 #include <stdint.h>
 #include <stdbool.h>
 
 typedef struct {
 
     bool Init_cplt;
-    bool User_enable;
+
+    bool User_enable;// 由用户指令唯一确定
+    bool Was_Enabled;// 跟随User_enable，用于提取下降沿
+
     bool Find_zero_cplt;
     bool Open_loop_cplt;
 
@@ -24,6 +28,21 @@ typedef struct {
     float Angle_q;
 
 }VF_Typedef;
+
+typedef struct {
+
+    float IF_rate;  //    A/rps
+
+    float Acceleration;    //   rps/s
+
+    float Speed;    //  rps
+
+    float Angle_q;
+
+    Pid_Typedef Id_pid;
+    Pid_Typedef Iq_pid;
+
+}IF_Typedef;
 
 typedef struct {
 
@@ -103,6 +122,5 @@ void MC_Init(void);
 void MC_Main_Callback(void);
 void MC_FindZero_Task(void);
 void MC_Set_Speed(float speed);
-void MC_Get_Debug(float *vf_speed, float *cl_speed, uint8_t *open_loop);
 
 #endif

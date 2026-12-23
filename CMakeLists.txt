@@ -35,7 +35,9 @@ enable_language(C ASM)
 add_executable(${CMAKE_PROJECT_NAME}
     Core/Inc/drv8334.h
     Core/Src/mc_basic.c
-    Core/Inc/mc_basic.h)
+    Core/Inc/mc_basic.h
+    Core/Src/encoder.c
+    Core/Inc/encoder.h)
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)

@@ -108,13 +108,13 @@
 /* GD_CTRL7: IDRVN_H=100100b、IDRVN_L=100100b（RATIO 保持 00b）             */
 #define DRV_CFG_GD_CTRL7        0x2C2CU
 
-/* CSA_CTRL: CSA_GAIN_A/B/C 都是 0100b（20 V/V），AREF_DIV 保持 1/2          */
-/*           2 mΩ 分流：37.5 A -> 75 mV -> CSA 输出抬高 1.5 V                 */
-#define DRV_CFG_CSA_CTRL        0x0444U
+/* CSA_CTRL: CSA_GAIN_A/B/C 都是 0000b（5 V/V），AREF_DIV 保持 1/2           */
+/*           100 mΩ 分流 × 5 V/V = 0.5 V/A，偏置 1.65 V，满量程约 3.3 A       */
+#define DRV_CFG_CSA_CTRL        0x0000U
 
 /* MON_CTRL3: SNS_OCP_MODE=01b（故障模式：关断驱动 + 拉低 nFAULT）、           */
-/*            SNS_OCP_LVL=001b（75 mV）、SNS_OCP_DEG=10b（6 µs）              */
-#define DRV_CFG_MON_CTRL3       0x005BU   /* SNS_OCP: 故障模式 + 125mV(62.5A) + 10us 消隐 */
+/*            SNS_OCP_LVL=110b（300 mV）、SNS_OCP_DEG=11b（10 µs）             */
+#define DRV_CFG_MON_CTRL3       0x0073U   /* SNS_OCP: 故障模式 + 300mV(3.0A @100mΩ) + 10us 消隐 */
 
 /*============================================================================*/
 /*                                  对外 API                                  */

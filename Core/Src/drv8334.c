@@ -322,13 +322,13 @@ bool DRV_Config_Default(void)
         return false;
     }
 
-    /* 5) 三路 CSA 增益都设 20 V/V（CSA_CTRL = 0x0444） */
+    /* 5) 三路 CSA 增益都设 5 V/V（CSA_CTRL = 0x0000） */
     if (DRV_WriteReg(DRV_REG_CSA_CTRL, DRV_CFG_CSA_CTRL) != HAL_OK)
     {
         return false;
     }
 
-    /* 6) 采样电阻过流：故障模式（关断驱动 + nFAULT）、75 mV、6 µs */
+    /* 6) 采样电阻过流：故障模式（关断驱动 + nFAULT）、300 mV（100 mΩ → 3 A）、10 µs */
     if (DRV_WriteReg(DRV_REG_MON_CTRL3, DRV_CFG_MON_CTRL3) != HAL_OK)
     {
         return false;

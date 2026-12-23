@@ -22,6 +22,9 @@ static volatile uint16_t JF_Head = 0U;      /* 写指针（中断里改） */
 static volatile uint16_t JF_Tail = 0U;      /* 读指针（主循环里改） */
 static volatile uint16_t JF_Cnt  = 0U;      /* 抽点计数 */
 
+/* 遥测开关（main.c 里根据故障/参数打印状态置位） */
+volatile uint8_t JF_Enable = 0U;
+
 /**
   * @brief  存一帧数据（在周期性调用的地方调用，比如电流环中断）
   * @param  c0..c5 6 个通道的值
@@ -33,6 +36,11 @@ void JF_Push(float c0, float c1, float c2, float c3, float c4, float c5)
     uint16_t next;
     uint8_t *p;
     float   *f;
+
+    if (!JF_Enable)
+    {
+        return;
+    }
 
     if (++JF_Cnt < JF_DECIM)
     {

@@ -7,7 +7,7 @@
 #include "cordic.h"
 #include "stm32g4xx_hal.h"
 
-#define ADC_BUF_LEN 2      /* 一个控制周期 = 2 个 PWM 周期 → 采两次取平均 */
+#define ADC_BUF_LEN 1      /* 一个控制周期 = 1 个 PWM 周期 → 采一次（PWM 42.5 kHz，控制环 42.5 kHz） */
 
 extern Controller_Typedef FOC_Controller;
 extern Sampe_Typedef FOC_Sample;
