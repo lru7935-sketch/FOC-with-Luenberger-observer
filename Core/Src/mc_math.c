@@ -5,36 +5,36 @@
 extern Controller_Typedef FOC_Controller;
 extern Motor_Typedef FOC_Motor;
 
-AlphaBeta_Typedef Clark(ABC_Typedef Data_ABC)
+AlphaBeta_Typedef Clark(ABC_Typedef Data)
 {
-    AlphaBeta_Typedef Data_AlphaBeta;
+    AlphaBeta_Typedef back;
 
     const float two_div_three = 2.0f/3.0f;
 
-    Data_AlphaBeta.Alpha = two_div_three * 1.5f * Data_ABC.A;
-    Data_AlphaBeta.Beta  = two_div_three * 0.8660254f * (Data_ABC.B - Data_ABC.C);
+    back.Alpha = two_div_three * 1.5f * Data.A;
+    back.Beta  = two_div_three * 0.8660254f * (Data.B - Data.C);
 
-    return Data_AlphaBeta;
+    return back;
 }
 
-DQ_Typedef Park(AlphaBeta_Typedef Data_AlphaBeta, float sin_Angle_q, float cos_Angle_q)
+DQ_Typedef Park(AlphaBeta_Typedef Data, float sin_Angle_q, float cos_Angle_q)
 {
-    DQ_Typedef Data_DQ;
+    DQ_Typedef back;
 
-    Data_DQ.Q = Data_AlphaBeta.Alpha * cos_Angle_q + Data_AlphaBeta.Beta * sin_Angle_q;
-    Data_DQ.D = Data_AlphaBeta.Alpha * sin_Angle_q - Data_AlphaBeta.Beta * cos_Angle_q;
+    back.Q = Data.Alpha * cos_Angle_q + Data.Beta * sin_Angle_q;
+    back.D = Data.Alpha * sin_Angle_q - Data.Beta * cos_Angle_q;
 
-    return Data_DQ;
+    return back;
 }
 
-AlphaBeta_Typedef Arc_Park(DQ_Typedef Data_DQ, float sin_Angle_q, float cos_Angle_q)
+AlphaBeta_Typedef Arc_Park(DQ_Typedef Data, float sin_Angle_q, float cos_Angle_q)
 {
-    AlphaBeta_Typedef Data_AlphaBeta;
+    AlphaBeta_Typedef back;
 
-    Data_AlphaBeta.Alpha = Data_DQ.Q * cos_Angle_q + Data_DQ.D * sin_Angle_q;
-    Data_AlphaBeta.Beta  = Data_DQ.Q * sin_Angle_q - Data_DQ.D * cos_Angle_q;
+    back.Alpha = Data.Q * cos_Angle_q + Data.D * sin_Angle_q;
+    back.Beta  = Data.Q * sin_Angle_q - Data.D * cos_Angle_q;
 
-    return Data_AlphaBeta;
+    return back;
 }
 
 static float Sgn(float x)
@@ -49,7 +49,7 @@ static float Sgn(float x)
 
 }
 
-void SlidingMode_Observer(SlidingMode_Observer_Typedef* smo, AlphaBeta_Typedef U, AlphaBeta_Typedef I)
+void SlidingMode_Observer(SlidingMode_Observer_Typedef* Observer, AlphaBeta_Typedef U, AlphaBeta_Typedef I)
 {
 
     const float dt = FOC_Controller.In_dt;
@@ -58,23 +58,23 @@ void SlidingMode_Observer(SlidingMode_Observer_Typedef* smo, AlphaBeta_Typedef U
     const float L  = FOC_Motor.Lq;
 
     const float Ts = dt;
-    const float lpf_a = (1 - 0.5f * smo->Bandwidth * Ts) / (1 + 0.5f * smo->Bandwidth * Ts);
+    const float lpf_a = (1 - 0.5f * Observer->Bandwidth * Ts) / (1 + 0.5f * Observer->Bandwidth * Ts);
 
-    float err_alpha = smo->I_hat.Alpha - I.Alpha;
-    float err_beta  = smo->I_hat.Beta  - I.Beta;
+    float err_alpha = Observer->I_hat.Alpha - I.Alpha;
+    float err_beta  = Observer->I_hat.Beta  - I.Beta;
 
-    smo->I_hat.Alpha += ((U.Alpha - smo->I_hat.Alpha * R - smo->Z.Alpha) / L) * dt;
-    smo->I_hat.Beta  += ((U.Beta - smo->I_hat.Beta * R - smo->Z.Beta) / L) * dt;
+    Observer->I_hat.Alpha += ((U.Alpha - Observer->I_hat.Alpha * R - Observer->Z.Alpha) / L) * dt;
+    Observer->I_hat.Beta  += ((U.Beta - Observer->I_hat.Beta * R - Observer->Z.Beta) / L) * dt;
 
-    smo->Z.Alpha = smo->K * Sgn(err_alpha);
-    smo->Z.Beta  = smo->K * Sgn(err_beta);
+    Observer->Z.Alpha = Observer->K * Sgn(err_alpha);
+    Observer->Z.Beta  = Observer->K * Sgn(err_beta);
 
-    smo->E.Alpha = lpf_a * smo->E.Alpha + (1.0f - lpf_a) * smo->Z.Alpha;
-    smo->E.Beta  = lpf_a * smo->E.Beta  + (1.0f - lpf_a) * smo->Z.Beta;
+    Observer->E.Alpha = lpf_a * Observer->E.Alpha + (1.0f - lpf_a) * Observer->Z.Alpha;
+    Observer->E.Beta  = lpf_a * Observer->E.Beta  + (1.0f - lpf_a) * Observer->Z.Beta;
 
 }
 
-void Luenberger_Observer(Luenberger_Observer_Typedef* lbg, AlphaBeta_Typedef U, AlphaBeta_Typedef I)
+void Luenberger_Observer(Luenberger_Observer_Typedef* Observer, AlphaBeta_Typedef U, AlphaBeta_Typedef I)
 {
 
     const float dt = FOC_Controller.In_dt;
@@ -82,21 +82,21 @@ void Luenberger_Observer(Luenberger_Observer_Typedef* lbg, AlphaBeta_Typedef U, 
     const float R  = FOC_Motor.R;
     const float L  = FOC_Motor.Lq;
 
-    const float k1 = 2.0f * lbg->Bandwidth - R / L;
-    const float k2 = - L * lbg->Bandwidth * lbg->Bandwidth;
+    const float k1 = 2.0f * Observer->Bandwidth - R / L;
+    const float k2 = - L * Observer->Bandwidth * Observer->Bandwidth;
 
-    float err_alpha = I.Alpha - lbg->I_hat.Alpha;
-    float err_beta  = I.Beta  - lbg->I_hat.Beta;
+    float err_alpha = I.Alpha - Observer->I_hat.Alpha;
+    float err_beta  = I.Beta  - Observer->I_hat.Beta;
 
-    lbg->I_hat.Alpha += ((U.Alpha - R * lbg->I_hat.Alpha - lbg->E.Alpha) / L + k1 * err_alpha) * dt;
-    lbg->I_hat.Beta  += ((U.Beta - R * lbg->I_hat.Beta - lbg->E.Beta) / L + k1 * err_beta) * dt;
+    Observer->I_hat.Alpha += ((U.Alpha - R * Observer->I_hat.Alpha - Observer->E.Alpha) / L + k1 * err_alpha) * dt;
+    Observer->I_hat.Beta  += ((U.Beta - R * Observer->I_hat.Beta - Observer->E.Beta) / L + k1 * err_beta) * dt;
 
-    lbg->E.Alpha += k2 * err_alpha * dt;
-    lbg->E.Beta  += k2 * err_beta  * dt;
+    Observer->E.Alpha += k2 * err_alpha * dt;
+    Observer->E.Beta  += k2 * err_beta  * dt;
 
 }
 
-void PLL(AlphaBeta_Typedef Data_AlphaBeta, PLL_Typedef *pll, float sin_Angle_q, float cos_Angle_q)
+void PLL(AlphaBeta_Typedef Data, PLL_Typedef *pll, float sin_Angle_q, float cos_Angle_q)
 {
 
     const float dt = FOC_Controller.In_dt;
@@ -104,10 +104,10 @@ void PLL(AlphaBeta_Typedef Data_AlphaBeta, PLL_Typedef *pll, float sin_Angle_q, 
     const float kp = 2.0f * pll->Bandwidth * 0.95f;    //  kp = 2ζωn，ζ=0.95
     const float ki = pll->Bandwidth * pll->Bandwidth;         //  ki = ωn²
 
-    float data_abs = sqrtf(Data_AlphaBeta.Alpha * Data_AlphaBeta.Alpha + Data_AlphaBeta.Beta * Data_AlphaBeta.Beta);
+    float data_abs = sqrtf(Data.Alpha * Data.Alpha + Data.Beta * Data.Beta);
     if (data_abs < 0.001f) data_abs = 0.001f;
 
-    float err = -(Data_AlphaBeta.Alpha * sin_Angle_q - Data_AlphaBeta.Beta * cos_Angle_q) / data_abs;
+    float err = -(Data.Alpha * sin_Angle_q - Data.Beta * cos_Angle_q) / data_abs;
 
     pll->Integral += err * dt;
 
@@ -124,12 +124,12 @@ void PLL(AlphaBeta_Typedef Data_AlphaBeta, PLL_Typedef *pll, float sin_Angle_q, 
 
 }
 
-Duty_Typedef SVPWM(AlphaBeta_Typedef UAlphaBeta, float Vbus)
+Duty_Typedef SVPWM(AlphaBeta_Typedef U, float Vbus)
 {
 
-    const float u_a = UAlphaBeta.Alpha;
-    const float u_b = (-0.5f * UAlphaBeta.Alpha + 0.8660254f * UAlphaBeta.Beta);
-    const float u_c = (-0.5f * UAlphaBeta.Alpha - 0.8660254f * UAlphaBeta.Beta);
+    const float u_a = U.Alpha;
+    const float u_b = (-0.5f * U.Alpha + 0.8660254f * U.Beta);
+    const float u_c = (-0.5f * U.Alpha - 0.8660254f * U.Beta);
 
     const float max1 = (u_a > u_b) ? u_a : u_b;
     const float max = (max1 > u_c) ? max1 : u_c;
@@ -167,16 +167,16 @@ static float Dead_Gain(float i)//死区补偿
 
 }
 
-Duty_Typedef SVPWM_Cps(AlphaBeta_Typedef UAlphaBeta, float Vbus, ABC_Typedef Iabc)
+Duty_Typedef SVPWM_Cps(AlphaBeta_Typedef U, float Vbus, ABC_Typedef I)
 {
 
-    const float u_alpha = UAlphaBeta.Alpha;
-    const float u_beta  = UAlphaBeta.Beta;
+    const float u_alpha = U.Alpha;
+    const float u_beta  = U.Beta;
     const float u_dead  = (FOC_Controller.Dead_time / FOC_Controller.PWM_period) * Vbus;
 
-    const float u_a = u_alpha + u_dead*Dead_Gain(Iabc.A);
-    const float u_b = (-0.5f * u_alpha + 0.8660254f * u_beta)+u_dead*Dead_Gain(Iabc.B);
-    const float u_c = (-0.5f * u_alpha - 0.8660254f * u_beta)+u_dead*Dead_Gain(Iabc.C);
+    const float u_a = u_alpha + u_dead*Dead_Gain(I.A);
+    const float u_b = (-0.5f * u_alpha + 0.8660254f * u_beta)+u_dead*Dead_Gain(I.B);
+    const float u_c = (-0.5f * u_alpha - 0.8660254f * u_beta)+u_dead*Dead_Gain(I.C);
 
     const float max1 = (u_a > u_b) ? u_a : u_b;
     const float max = (max1 > u_c) ? max1 : u_c;
@@ -239,46 +239,46 @@ void PID_Init(Pid_Typedef *pid, float kp, float ki, float kd,
     PID_Reset(pid);
 }
 
-void ABC_Reset(ABC_Typedef *Data_ABC)
+void ABC_Reset(ABC_Typedef *Data)
 {
 
-    Data_ABC->A = 0.0f;
-    Data_ABC->B = 0.0f;
-    Data_ABC->C = 0.0f;
+    Data->A = 0.0f;
+    Data->B = 0.0f;
+    Data->C = 0.0f;
 
 }
 
-void AlphaBeta_Reset(AlphaBeta_Typedef *Data_AlphaBeta)
+void AlphaBeta_Reset(AlphaBeta_Typedef *Data)
 {
 
-    Data_AlphaBeta->Alpha = 0.0f;
-    Data_AlphaBeta->Beta = 0.0f;
+    Data->Alpha = 0.0f;
+    Data->Beta = 0.0f;
 
 }
 
-void DQ_Reset(DQ_Typedef *Data_DQ)
+void DQ_Reset(DQ_Typedef *Data)
 {
 
-    Data_DQ->D = 0.0f;
-    Data_DQ->Q = 0.0f;
+    Data->D = 0.0f;
+    Data->Q = 0.0f;
 
 }
 
-void SlidingMode_Observer_Reset(SlidingMode_Observer_Typedef *smo)
+void SlidingMode_Observer_Reset(SlidingMode_Observer_Typedef *Observer)
 {
 
-    AlphaBeta_Reset(& (smo->E));
-    AlphaBeta_Reset(& (smo->Z));
-    AlphaBeta_Reset(& (smo->I_hat));
+    AlphaBeta_Reset(& (Observer->E));
+    AlphaBeta_Reset(& (Observer->Z));
+    AlphaBeta_Reset(& (Observer->I_hat));
 
 }
 
-void Luenberger_Observer_Reset(Luenberger_Observer_Typedef *lbg)
+void Luenberger_Observer_Reset(Luenberger_Observer_Typedef *Observer)
 {
     
-    lbg->Bandwidth = lbg->Bandwidth_default;
-    AlphaBeta_Reset(& (lbg->E));
-    AlphaBeta_Reset(& (lbg->I_hat));
+    Observer->Bandwidth = Observer->Bandwidth_default;
+    AlphaBeta_Reset(& (Observer->E));
+    AlphaBeta_Reset(& (Observer->I_hat));
 
 }
 
